@@ -337,14 +337,11 @@ CODE_REPORT_MINUTES <- 10
   paper
 }
 
-# A line at the top of an HTML report saying what converted the PDF, or that
-# metacheck read the Word or XML file itself (`input_kind`).
-.add_converter_note <- function(html, converter, input_kind = NULL) {
-  if (is.null(converter) || !nzchar(html)) return(html)
-  note <- if (identical(converter, "metacheck")) {
-    paste(if (identical(input_kind, "docx")) "The Word file" else "The XML file",
-          "was read by metacheck itself, without making a PDF of it.")
-  } else if (identical(converter, "word+grobid")) {
+# A line at the top of an HTML report saying what converted the PDF; none
+# when metacheck read a Word or XML file itself (converter "metacheck").
+.add_converter_note <- function(html, converter) {
+  if (is.null(converter) || identical(converter, "metacheck") || !nzchar(html)) return(html)
+  note <- if (identical(converter, "word+grobid")) {
     paste("The Word file was made into a PDF by LibreOffice, and the PDF was converted by GROBID.",
           "GROBID's conversion is less complete than bibr's, so some checks may find less.")
   } else if (identical(converter, "grobid") && !nzchar(Sys.getenv("BIBR_API_URL"))) {
@@ -1060,7 +1057,7 @@ do_job <- function(job_dir, keys = list()) {
                  REPORT_MAX_MINUTES, " minutes. Ask for the results as JSON (kind = check) instead.")
         } else "The report could not be rendered.")
       }
-      if (nzchar(html)) html <- .add_converter_note(html, converter, job$input_kind)
+      if (nzchar(html)) html <- .add_converter_note(html, converter)
     }
     if (job$kind == "report") {
       writeLines(html, file.path(job_dir, "result.html"), useBytes = TRUE)
