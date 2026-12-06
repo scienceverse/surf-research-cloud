@@ -6,6 +6,9 @@
 #
 # With a job (for websites and long papers):
 #   POST /jobs                 file + kind (report | check | convert | repocheck) -> job id
+#                              (instead of a file: a link to the paper's file
+#                              online in the field paper_url, which the
+#                              worker downloads)
 #   GET  /jobs/{id}            status: queued | running | done | failed, step, position
 #   GET  /jobs/{id}/result     the result once done
 # In one call (waits for the result; same queue):
@@ -292,7 +295,7 @@ running <- new.env()          # job id -> callr process
   job <- .read_job(id)
   log <- tryCatch(readLines(file.path(dir, "worker.log"), warn = FALSE), error = function(e) character(0))
   crashed <- any(grepl("caught segfault|caught illegal operation|caught bus error", log))
-  has_input <- isTRUE(job$input_kind %in% c("url", "psyarxiv")) ||
+  has_input <- isTRUE(job$input_kind %in% c("url", "psyarxiv", "link")) ||
     (nzchar(job$input_file %||% "") && file.exists(file.path(dir, job$input_file)))
   if (isTRUE(st$restarted) || crashed || !has_input) return(FALSE)
   .unload_model()
@@ -491,34 +494,21 @@ later::later(.scheduler, 1)
     if (nzchar(trimws(fields$psyarxiv %||% ""))) {
       return(list(raw = NULL, kind = "psyarxiv", name = "", fields = fields, downloaded = downloaded))
     }
-    stop("Send exactly one file in the form field 'file' (or, for a repository check, a link in the field 'url'; for a PsyArXiv preprint, its link or id in the field 'psyarxiv').",
+    # or a link to a paper's file (PDF, Word or XML), which the worker downloads
+    if (nzchar(trimws(fields$paper_url %||% ""))) {
+      return(list(raw = NULL, kind = "link", name = "", fields = fields, downloaded = downloaded))
+    }
+    stop("Send exactly one file in the form field 'file' (or, for a repository check, a link in the field 'url'; for a PsyArXiv preprint, its link or id in the field 'psyarxiv'; for a paper online, a link to its file in the field 'paper_url').",
          call. = FALSE)
   }
   raw <- f$value
-  head4 <- if (length(raw) >= 4) raw[1:4] else raw
-  # a Word file is a zip archive too; it has the parts [Content_Types].xml and word/document.xml
-  is_zip <- identical(head4, as.raw(c(0x50, 0x4b, 0x03, 0x04))) ||
-            identical(head4, as.raw(c(0x50, 0x4b, 0x05, 0x06)))
-  # an old Word file (.doc) is a Microsoft compound file with a stream
-  # named "WordDocument" (in UTF-16); an Excel or PowerPoint file has none
-  head8 <- if (length(raw) >= 8) raw[1:8] else raw
-  is_doc <- identical(head8, as.raw(c(0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1))) &&
-            length(grepRaw(iconv("WordDocument", "UTF-8", "UTF-16LE", toRaw = TRUE)[[1]],
-                           raw, fixed = TRUE))
-  # XML starts with "<", after a byte order mark and white space, if any
-  start <- raw[seq_len(min(length(raw), 1024))]
-  if (length(start) >= 3 && identical(start[1:3], as.raw(c(0xef, 0xbb, 0xbf)))) start <- start[-(1:3)]
-  start <- start[!start %in% as.raw(c(0x20, 0x09, 0x0a, 0x0d))]
-  is_xml <- length(start) > 0 && identical(start[1], charToRaw("<"))
-  kind <- if (identical(head4, charToRaw("%PDF"))) "pdf"
-          else if (is_zip && length(grepRaw("[Content_Types].xml", raw, fixed = TRUE)) &&
-                   length(grepRaw("word/document.xml", raw, fixed = TRUE))) "docx"
-          else if (is_zip) "zip"
-          else if (is_doc) "doc"
-          else if (is_xml) "xml"
-          else if (length(raw) && rawToChar(raw[1]) %in% c("{", "[")) "json"
-          else stop("The file is not a PDF, Word (.docx or .doc), XML (such as JATS), bibr JSON or a .zip file.",
-                    call. = FALSE)
+  # by its bytes (paper_input.R); an uploaded web page is read as XML, as metacheck reads HTML too
+  kind <- .paper_kind(raw)
+  if (identical(kind, "html")) kind <- "xml"
+  if (is.na(kind)) {
+    stop("The file is not a PDF, Word (.docx or .doc), XML (such as JATS), bibr JSON or a .zip file.",
+         call. = FALSE)
+  }
   if (kind == "zip" && length(raw) > MAX_ZIP_BYTES) {
     stop("The .zip file is larger than 500 MB. Leave out large data or output files that do not need checking, and try again.", call. = FALSE)
   }
@@ -540,39 +530,32 @@ later::later(.scheduler, 1)
 # A link to check: written as the repository check app expects it, and only
 # to a host whose addresses are all on the public internet, so a link cannot
 # make this server fetch from itself or from SURF's private network (the bibr
-# server, Ollama). metacheck only fetches from the repository platforms it
-# knows, but some of those (Dataverse, DSpace) run on any institution's server.
-.private_ip <- function(ip) {
-  if (grepl(":", ip, fixed = TRUE)) {               # IPv6
-    ip <- tolower(ip)
-    return(ip %in% c("::", "::1") || grepl("^(fc|fd|fe8|fe9|fea|feb)", ip) ||
-             grepl("^::ffff:", ip))
-  }
-  o <- suppressWarnings(as.integer(strsplit(ip, ".", fixed = TRUE)[[1]]))
-  if (length(o) != 4 || anyNA(o)) return(TRUE)
-  o[1] %in% c(0, 10, 127) || o[1] >= 224 ||
-    (o[1] == 100 && o[2] >= 64 && o[2] <= 127) ||
-    (o[1] == 169 && o[2] == 254) ||
-    (o[1] == 172 && o[2] >= 16 && o[2] <= 31) ||
-    (o[1] == 192 && o[2] == 168) ||
-    (o[1] == 192 && o[2] == 0 && o[3] %in% c(0, 2)) ||
-    (o[1] == 198 && o[2] %in% c(18, 19))
+# server, Ollama; .private_ip() and .public_ips() in paper_input.R). metacheck
+# only fetches from the repository platforms it knows, but some of those
+# (Dataverse, DSpace) run on any institution's server.
+.check_repo_url <- function(url) {
+  .check_public_url(url, paste("That does not look like a link to an online repository, such as",
+                               "https://github.com/user/repo or https://osf.io/abcde."))
 }
 
-.check_repo_url <- function(url) {
+# A link to a paper's file (a PDF, Word or XML file), which the worker
+# downloads (worker.R, .fetch_paper_link(), which checks each address again,
+# redirects included).
+.check_paper_url <- function(url) {
+  .check_public_url(url, paste("That does not look like a link to a paper's file, such as",
+                               "https://example.org/paper.pdf."))
+}
+
+# A link (http or https; https:// is added when it has neither) to a host
+# whose addresses are all on the public internet; `bad` is the message for
+# text that is not a link.
+.check_public_url <- function(url, bad) {
   url <- trimws(url %||% "")
   if (nchar(url) > 500) stop("That link is too long.", call. = FALSE)
   if (!grepl("^https?://", url, ignore.case = TRUE)) url <- paste0("https://", url)
-  if (!grepl("^https?://[A-Za-z0-9.-]+\\.[A-Za-z]{2,}(/|$)", url)) {
-    stop("That does not look like a link to an online repository, such as https://github.com/user/repo or https://osf.io/abcde.",
-         call. = FALSE)
-  }
-  host <- tolower(sub("^https?://([^/]+).*$", "\\1", url, ignore.case = TRUE))
-  ips <- curl::nslookup(host, multiple = TRUE, error = FALSE)
-  if (is.null(ips) || !length(ips)) stop("The address ", host, " could not be found.", call. = FALSE)
-  if (any(vapply(ips, .private_ip, logical(1)))) {
-    stop("Links to ", host, " are not accepted: it is not on the public internet.", call. = FALSE)
-  }
+  if (!grepl("^https?://[A-Za-z0-9.-]+\\.[A-Za-z]{2,}(:[0-9]+)?(/|$)", url)) stop(bad, call. = FALSE)
+  host <- tolower(sub("^https?://([^/:]+).*$", "\\1", url, ignore.case = TRUE))
+  .public_ips(host)
   url
 }
 
@@ -640,6 +623,20 @@ later::later(.scheduler, 1)
   mods
 }
 
+# The name of a paper fetched from a link (the report's title until the paper
+# gives its own): the file name in the link without its extension, else the
+# host. "https://example.org/files/my-paper.pdf?dl=1" gives "my-paper";
+# "https://arxiv.org/pdf/1706.03762" gives "1706.03762" (only the extension
+# of a file the server takes is removed).
+.link_name <- function(url) {
+  path <- sub("[?#].*$", "", sub("^https?://[^/]+", "", url, ignore.case = TRUE))
+  name <- sub("\\.(pdf|docx?|xml|json|html?)$", "", basename(path), ignore.case = TRUE)
+  decoded <- tryCatch(utils::URLdecode(name), error = function(e) name)
+  name <- if (validUTF8(decoded)) decoded else if (validUTF8(name)) name else ""
+  name <- substr(gsub("[[:cntrl:]]", "", name), 1, 120)
+  if (nzchar(name)) name else tolower(sub("^https?://([^/:]+).*$", "\\1", url, ignore.case = TRUE))
+}
+
 # Creates a queued job from a request; returns the job id. `kind` may come
 # from the endpoint (one-call endpoints) or the form field `kind` (/jobs).
 .submit <- function(req, kind = NULL) {
@@ -648,7 +645,7 @@ later::later(.scheduler, 1)
   if (!kind %in% c("report", "check", "convert", "repocheck")) {
     stop("kind must be report, check, convert or repocheck.", call. = FALSE)
   }
-  if (kind == "convert" && !up$kind %in% c("pdf", "doc", "docx", "xml")) {
+  if (kind == "convert" && !up$kind %in% c("pdf", "doc", "docx", "xml", "link")) {
     stop("convert needs a PDF, Word or XML file.", call. = FALSE)
   }
   if (kind == "repocheck" && !up$kind %in% c("zip", "url")) {
@@ -664,13 +661,18 @@ later::later(.scheduler, 1)
   if (up$kind == "psyarxiv" && !kind %in% c("report", "check")) {
     stop("A PsyArXiv preprint is checked as a paper (kind=report or kind=check).", call. = FALSE)
   }
+  if (up$kind == "link" && !kind %in% c("report", "check", "convert")) {
+    stop("A link to a paper's file is checked as a paper (kind=report, check or convert); for a repository, send the link in the field 'url'.",
+         call. = FALSE)
+  }
   if (!is.null(up$downloaded) && !kind %in% c("report", "check")) {
     stop("Earlier downloaded files (field 'downloaded') are used only by a report or check of a paper.", call. = FALSE)
   }
   psyarxiv <- if (up$kind == "psyarxiv") .psyarxiv_id(up$fields$psyarxiv) else NULL
+  paper_url <- if (up$kind == "link") .check_paper_url(up$fields$paper_url) else NULL
   # without bibr, a GROBID server (METACHECK_GROBID_URL) converts the PDF (a
   # .docx or XML file metacheck reads itself)
-  if (up$kind %in% c("pdf", "doc", "psyarxiv") && !nzchar(Sys.getenv("BIBR_API_URL")) &&
+  if (up$kind %in% c("pdf", "doc", "psyarxiv", "link") && !nzchar(Sys.getenv("BIBR_API_URL")) &&
       !nzchar(Sys.getenv("METACHECK_GROBID_URL"))) {
     stop("This server has no PDF converter (bibr or GROBID): send bibr JSON instead of a PDF.", call. = FALSE)
   }
@@ -689,12 +691,15 @@ later::later(.scheduler, 1)
   input <- paste0("input.", up$kind)
   if (!is.null(url)) writeLines(url, file.path(.job_dir(id), input))
   else if (!is.null(psyarxiv)) writeLines(psyarxiv, file.path(.job_dir(id), input))
+  else if (!is.null(paper_url)) writeLines(paper_url, file.path(.job_dir(id), input))
   else writeBin(up$raw, file.path(.job_dir(id), input))
   if (!is.null(up$downloaded)) writeBin(up$downloaded, file.path(.job_dir(id), "input.downloaded.zip"))
   jsonlite::write_json(list(kind = kind, modules = modules, input_kind = up$kind, input_file = input,
-                            name = if (!is.null(url)) url else if (!is.null(psyarxiv)) psyarxiv else up$name,
+                            name = if (!is.null(url)) url else if (!is.null(psyarxiv)) psyarxiv
+                                   else if (!is.null(paper_url)) .link_name(paper_url) else up$name,
                             url = url,
                             psyarxiv = psyarxiv,
+                            paper_url = paper_url,
                             report_type = report_type,
                             crossref = .parse_flag(up$fields$crossref),
                             # run the code in the sandbox: for a repository check by
@@ -831,6 +836,7 @@ later::later(.scheduler, 1)
 #* @apiDescription Send a scientific paper (PDF, Word .docx or .doc, XML such as JATS, or bibr JSON) and get metacheck's report or results back, or a .zip of a data and code folder and get a report on it. Word .docx and XML files are read by metacheck itself. PDFs are converted with bibr on SURF Research Cloud, or with a GROBID server (TU/e's by default) when bibr fails; a .doc file is first made into a PDF. Uploads are deleted once processed, results one hour after they are finished.
 
 source(file.path(API_DIR, "bibr_client.R"))
+source(file.path(API_DIR, "paper_input.R"))
 source(file.path(API_DIR, "notify.R"))
 source(file.path(API_DIR, "psyarxiv_reports.R"))
 # bibr's readiness, asked at most every 10 seconds (bibr can be slow to answer
@@ -933,6 +939,7 @@ function() {
 #* @param file:file The PDF, Word (.docx or .doc), XML (such as JATS) or bibr JSON (at most 50 MB), or for repocheck a .zip (at most 500 MB)
 #* @param url for repocheck, instead of a file: a link to an online repository (GitHub, OSF, Zenodo, ...)
 #* @param psyarxiv for report or check, instead of a file: a PsyArXiv preprint's link, DOI or id (the server fetches its PDF from PsyArXiv)
+#* @param paper_url for report, check or convert, instead of a file: a link to the paper's file online (PDF, Word or XML, at most 50 MB), which the server downloads
 #* @param kind "report" (default), "check", "convert" or "repocheck"
 #* @param modules Comma-separated module names (optional; see GET /modules); for repocheck, one installed module to run on the .zip or link instead (see `installed` in GET /modules)
 #* @param human_participants repocheck with an installed module: "true" or "false" when you know whether people took part or personal data was used (optional)
@@ -1000,6 +1007,7 @@ function(id, res) {
 #* @parser octet
 #* @param file:file The PDF, Word (.docx or .doc) or XML file, or bibr JSON
 #* @param psyarxiv for report or check, instead of a file: a PsyArXiv preprint's link, DOI or id (the server fetches its PDF from PsyArXiv)
+#* @param paper_url for report, check or convert, instead of a file: a link to the paper's file online (PDF, Word or XML, at most 50 MB), which the server downloads
 #* @param report_type "checklist" for the checklist report (every check sorted by its result: to fix, to improve, ...); default the full report
 #* @param modules Comma-separated module names (optional; see GET /modules)
 #* @param crossref "true" to let bibr complete the references through Crossref (sends the reference list to Crossref; default false)
@@ -1012,6 +1020,7 @@ function(req, res) .one_call(req, res, "report")
 #* @parser octet
 #* @param file:file The PDF, Word (.docx or .doc) or XML file, or bibr JSON
 #* @param psyarxiv for report or check, instead of a file: a PsyArXiv preprint's link, DOI or id (the server fetches its PDF from PsyArXiv)
+#* @param paper_url for report, check or convert, instead of a file: a link to the paper's file online (PDF, Word or XML, at most 50 MB), which the server downloads
 #* @param report_type "checklist" for the checklist report (every check sorted by its result: to fix, to improve, ...); default the full report
 #* @param modules Comma-separated module names (optional; see GET /modules)
 #* @param crossref "true" to let bibr complete the references through Crossref (sends the reference list to Crossref; default false)
@@ -1025,6 +1034,7 @@ function(req, res) .one_call(req, res, "check")
 #* @parser multi
 #* @parser octet
 #* @param file:file The PDF, Word (.docx or .doc) or XML file
+#* @param paper_url instead of a file: a link to the paper's file online (PDF, Word or XML, at most 50 MB), which the server downloads
 #* @param crossref "true" to let bibr complete the references through Crossref (sends the reference list to Crossref; default false)
 function(req, res) .one_call(req, res, "convert")
 

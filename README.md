@@ -721,6 +721,36 @@ text rows, 51 references, report in 5 s). The upload check recognised a `.docx`,
 `.doc`, XML with and without a byte order mark, a PDF and bibr JSON, and refused plain
 text and an Excel-type compound file.
 
+### A paper from a link
+
+Instead of a file, the website's paper tool takes a link to the paper's file online,
+in the box "Or paste a link to the paper's file" (form field `paper_url`, for
+`report`, `check` and `convert`). A link and a chosen file replace each other, as in
+the repository tool.
+
+- `api.R` (`.check_paper_url()`) accepts only an http or https link to a host whose
+  addresses are all on the public internet (`.public_ips()` in `api/paper_input.R`),
+  and names the job after the file name in the link (`.link_name()`).
+- The worker (`.fetch_paper_link()`) downloads the file, at most 50 MB. It checks the
+  address again before each request, follows redirects itself (at most 5) and checks
+  each new address, and connects to the very address it checked (curl's `resolve`),
+  so a link cannot make the server fetch from itself or from SURF's private network,
+  also not through a redirect.
+- The file's kind is told from its contents (`.paper_kind()`, shared with the
+  upload check): a PDF, Word (`.docx` or `.doc`) or XML file, or bibr JSON, then goes
+  on as an upload of that kind. A web page (a publisher's page about the paper) is
+  refused with the advice to paste the link of the file itself, such as the
+  "Download PDF" link; a .zip file is refused with the advice to check it as a
+  repository.
+- A website that needs a login, or refuses automated downloads (HTTP 401 or 403),
+  gives an error with the advice to download the file and upload it.
+
+Tested on 6 December 2026 with the worker and the interface's functions run locally:
+an arXiv PDF and a PLOS JATS link (through its redirect) were downloaded, and the
+JATS link gave a full report read by metacheck itself; a web page, `127.0.0.1`,
+`localhost`, `169.254.169.254`, an `ftp://` link, a missing page (HTTP 404) and a
+file over the size limit were refused, and no files were left behind.
+
 `keep_files=true` (13 November 2026; `report` and `check` with `run_code=true`):
 the job also keeps the files its checks downloaded from the paper's repositories
 (`downloaded/<repository>/...`) and each folder the code ran in, with the files
@@ -773,6 +803,9 @@ Two fields work with several of these (22 October 2026):
   so the field cannot make the server fetch anything else. PsyArXiv's files send no
   CORS header, which is why a web page cannot fetch the PDF itself. The PsyArXiv API
   address is `PSYARXIV_API` (default `https://next.psyarxiv.org/api/v1`).
+- `paper_url=<link>` (`report`, `check` and `convert`, instead of a file; 6 December
+  2026): the worker downloads the paper's file from the link and checks it like an
+  upload. See "A paper from a link" below.
 
 `run_code=true` with `report` or `check` now runs the paper's code as documented;
 before, a paper job always had `run_code` false (`!length(modules)` in `.submit()`
