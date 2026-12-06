@@ -308,10 +308,41 @@ CODE_REPORT_MINUTES <- 10
   pdf
 }
 
-# A line at the top of an HTML report saying what converted the PDF.
-.add_converter_note <- function(html, converter) {
+# A Word file (.docx) or an XML file (JATS, such as a publisher's or Quarto's
+# `format: jats`; Elsevier, Wiley and the other XML formats metacheck knows),
+# read by metacheck itself (metacheck::read(), from metacheck 0.5.1 on for
+# .docx), without bibr or GROBID: it reads the document's own structure and
+# its citation manager's references, which a PDF made of it would lose. With
+# `crossref`, the reference list is matched at Crossref (add_bib_match()), as
+# GROBID's conversion does (metacheck's grobid_to_bibr()); when that lookup
+# fails, the paper is used without it. Returns the paper.
+.read_paper <- function(input, job_dir, input_kind, name, crossref) {
+  what <- if (identical(input_kind, "docx")) "the Word file" else "the XML file"
+  .set_status(job_dir, step = paste("reading", what, "with metacheck"))
+  paper <- tryCatch(metacheck::read(input), error = function(e) {
+    stop("metacheck could not read ", what, " (", conditionMessage(e), ").", call. = FALSE)
+  })
+  # the upload is saved as input.docx or input.xml; the paper is named after
+  # the uploaded file, as bibr names it (job$name is its name without extension)
+  if (nzchar(name %||% "")) {
+    paper$paper_id <- name
+    if (!is.null(paper$info$file_name)) paper$info$file_name <- paste0(name, ".", input_kind)
+  }
+  if (crossref) {
+    .set_status(job_dir, step = "looking up the references at Crossref")
+    paper <- tryCatch(metacheck::add_bib_match(paper), error = function(e) paper)
+  }
+  paper
+}
+
+# A line at the top of an HTML report saying what converted the PDF, or that
+# metacheck read the Word or XML file itself (`input_kind`).
+.add_converter_note <- function(html, converter, input_kind = NULL) {
   if (is.null(converter) || !nzchar(html)) return(html)
-  note <- if (identical(converter, "word+grobid")) {
+  note <- if (identical(converter, "metacheck")) {
+    paste(if (identical(input_kind, "docx")) "The Word file" else "The XML file",
+          "was read by metacheck itself, without making a PDF of it.")
+  } else if (identical(converter, "word+grobid")) {
     paste("The Word file was made into a PDF by LibreOffice, and the PDF was converted by GROBID.",
           "GROBID's conversion is less complete than bibr's, so some checks may find less.")
   } else if (identical(converter, "grobid") && !nzchar(Sys.getenv("BIBR_API_URL"))) {
@@ -713,8 +744,8 @@ KEEP_FILES_ZIP_SECONDS <- 240
   if (is.null(src) && is.character(v$osfFileUrl) && startsWith(v$osfFileUrl, "https://osf.io/")) src <- v$osfFileUrl
   if (is.null(src)) stop("This preprint has no file to check on PsyArXiv.", call. = FALSE)
   # About one in four PsyArXiv preprints is a Word file (.docx, uploaded to
-  # the OSF as such). bibr reads .docx itself (natively, from the document's
-  # structure), so it is sent on as it is; an old .doc it refuses.
+  # the OSF as such). metacheck reads .docx itself (.read_paper()), from the
+  # document's structure, so it is used as it is.
   type <- tolower(v$contentType %||% "application/pdf")
   ext <- if (identical(type, "application/pdf")) ".pdf"
          else if (identical(type, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")) ".docx"
@@ -794,22 +825,29 @@ do_job <- function(job_dir, keys = list()) {
     if (job$kind == "repocheck") return(do_repocheck(job_dir, job))
     .setup_llm()
 
-    # 0. a PsyArXiv preprint: fetch its file (PDF, or a Word .docx, which bibr
-    # reads too), then go on as for an uploaded PDF
-    ext <- if (identical(job$input_kind, "docx")) ".docx" else ".pdf"
+    # 0. a PsyArXiv preprint: fetch its file (PDF, or a Word .docx), then go
+    # on as for an uploaded file of that kind
+    ext <- switch(job$input_kind, docx = ".docx", doc = ".doc", xml = ".xml", ".pdf")
     if (identical(job$input_kind, "psyarxiv")) {
       .set_status(job_dir, step = "fetching the preprint from PsyArXiv")
       pp <- .fetch_psyarxiv(job$psyarxiv, job_dir)
       unlink(input)
       input <- pp$path
       ext <- pp$ext
-      job$input_kind <- "pdf"
+      job$input_kind <- if (identical(ext, ".docx")) "docx" else "pdf"
     }
 
-    # 1. bibr JSON: convert the PDF (or .docx), or use the uploaded JSON
+    # 1. the paper: a .docx or XML file read by metacheck itself; or bibr
+    # JSON, from the PDF (or the .doc, made into a PDF), or the uploaded JSON
     converter <- NULL
-    if (job$input_kind %in% c("pdf", "docx")) {
-      .set_status(job_dir, step = if (ext == ".docx") "converting the Word file with bibr" else "converting the PDF with bibr")
+    paper <- NULL
+    json <- NULL
+    if (job$input_kind %in% c("docx", "xml")) {
+      paper <- .read_paper(input, job_dir, job$input_kind, job$name, crossref = isTRUE(job$crossref))
+      converter <- "metacheck"
+      .set_status(job_dir, converter = converter)
+    } else if (job$input_kind %in% c("pdf", "doc")) {
+      .set_status(job_dir, step = if (ext == ".pdf") "converting the PDF with bibr" else "converting the Word file with bibr")
       # bibr uses Crossref only when asked (it sends the reference list there)
       # writes <job_dir>/input.json, with the upload's own name in it (the
       # upload is saved as input.pdf; job$name is its name without extension);
@@ -822,37 +860,49 @@ do_job <- function(job_dir, keys = list()) {
     } else {
       json <- input
     }
-    if (job$input_kind %in% c("pdf", "docx")) unlink(input)        # the PDF is no longer needed
+    # the uploaded file is no longer needed
+    if (job$input_kind %in% c("pdf", "doc", "docx", "xml")) unlink(input)
 
     if (job$kind == "convert") {
-      file.rename(json, file.path(job_dir, "result.json"))
+      if (!is.null(paper)) {
+        # as bibr JSON (export schema 12.x), as bibr and GROBID's conversion give it
+        metacheck::paper_write(paper, "result", job_dir, schema_version = "12.0")
+      } else {
+        file.rename(json, file.path(job_dir, "result.json"))
+      }
       .set_status(job_dir, status = "done", step = "done", finished = .now(),
                   result_type = "application/json")
       return(invisible())
     }
 
     # 2. the paper
-    .set_status(job_dir, step = "reading the paper")
-    paper <- tryCatch(bibr_read(json), error = function(e) {
-      stop("The file could not be read as bibr JSON (", conditionMessage(e), ").", call. = FALSE)
-    })
+    want_paper_json <- isTRUE(job$paper) && job$kind == "check"
+    if (is.null(paper)) {
+      .set_status(job_dir, step = "reading the paper")
+      paper <- tryCatch(bibr_read(json), error = function(e) {
+        stop("The file could not be read as bibr JSON (", conditionMessage(e), ").", call. = FALSE)
+      })
+    } else if (want_paper_json) {
+      # a paper metacheck read itself, written as bibr JSON for the result
+      json <- metacheck::paper_write(paper, "paper", job_dir, schema_version = "12.0")
+    }
     # the paper as converted, for a check that asks for it (`paper`): the file
     # itself, byte for byte, put into the result unchanged
-    paper_json <- if (isTRUE(job$paper) && job$kind == "check") {
+    paper_json <- if (want_paper_json) {
       x <- readChar(json, file.size(json), useBytes = TRUE)
       Encoding(x) <- "UTF-8"
       x
     }
-    unlink(json)                                      # the upload/conversion is read
+    if (!is.null(json)) unlink(json)                  # the upload/conversion is read
     # read() accepts any JSON; a file without a paper gives one without an id,
     # on which every module fails with an unclear message.
     if (!length(paper$paper_id) || !nrow(paper$text)) {
-      stop("The file contains no paper text. Send a PDF, or the JSON that bibr returns for a PDF.",
+      stop("The file contains no paper text. Send a PDF, Word or XML file, or the JSON that bibr returns for one.",
            call. = FALSE)
     }
     ttl <- paper$info$title
     if (is.null(ttl) || length(ttl) == 0 || is.na(ttl[1]) || !nzchar(trimws(ttl[1]))) {
-      paper$info$title <- "(no title found in the PDF)"  # metacheck #497
+      paper$info$title <- "(no title found in the file)"  # metacheck #497
     }
 
     # 3. the modules, one by one, with progress; first the files an earlier
@@ -910,7 +960,7 @@ do_job <- function(job_dir, keys = list()) {
                  REPORT_MAX_MINUTES, " minutes. Ask for the results as JSON (kind = check) instead.")
         } else "The report could not be rendered.")
       }
-      if (nzchar(html)) html <- .add_converter_note(html, converter)
+      if (nzchar(html)) html <- .add_converter_note(html, converter, job$input_kind)
     }
     if (job$kind == "report") {
       writeLines(html, file.path(job_dir, "result.html"), useBytes = TRUE)
@@ -949,7 +999,8 @@ do_job <- function(job_dir, keys = list()) {
           artifacts = r$artifacts, environment = r$environment)))))
       out <- list(
         metacheck_version = as.character(utils::packageVersion("metacheck")),
-        # "bibr" or "grobid" for a PDF; null for an uploaded bibr JSON
+        # "bibr" or "grobid" for a PDF, "word+grobid" for a .doc, "metacheck"
+        # for a .docx or XML file metacheck read itself; null for bibr JSON
         converter = converter,
         # title and DOI, and the authors and reference list the converter read
         paper_info = c(as.list(info_fields(paper, c("title", "doi"))[1, , drop = FALSE]),

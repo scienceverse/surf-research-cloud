@@ -1,16 +1,17 @@
 # api.R ----------------------------------------------------------------------
 # metacheck web interface (SURF Research Cloud component), run by plumber.
 #
-# Send a PDF (or bibr JSON) and get a metacheck report back, from any language.
+# Send a paper (PDF, Word, or XML such as JATS) and get a metacheck report back,
+# from any language.
 #
 # With a job (for websites and long papers):
 #   POST /jobs                 file + kind (report | check | convert | repocheck) -> job id
 #   GET  /jobs/{id}            status: queued | running | done | failed, step, position
 #   GET  /jobs/{id}/result     the result once done
 # In one call (waits for the result; same queue):
-#   POST /report               PDF or bibr JSON -> HTML report
-#   POST /check                PDF or bibr JSON -> module results as JSON
-#   POST /convert              PDF              -> bibr JSON
+#   POST /report               paper or bibr JSON -> HTML report
+#   POST /check                paper or bibr JSON -> module results as JSON
+#   POST /convert              paper              -> bibr JSON
 #   POST /repocheck            .zip of a data/code folder, or a link to an
 #                              online repository (field url) -> HTML report of
 #                              repo_check, code_check and data_check; or, with
@@ -31,8 +32,12 @@
 # "visitors' own API keys" below. GET /health lists the server's keys that
 # were refused or reached their limit (key_problems).
 #
-# PDFs are converted by the bibr server the component is connected to
-# (BIBR_API_URL / BIBR_API_KEY), or, when bibr fails, by the GROBID server in
+# A paper is a PDF, a Word file (.docx or the older .doc), or an XML file
+# (JATS, such as a publisher's or Quarto's `format: jats`, Elsevier, Wiley and
+# the other XML formats metacheck reads). metacheck reads .docx and XML itself
+# (metacheck::read()). PDFs, and .doc files made into a PDF by LibreOffice, are
+# converted by the bibr server the component is connected to (BIBR_API_URL /
+# BIBR_API_KEY), or, when bibr fails, by the GROBID server in
 # METACHECK_GROBID_URL (see worker.R). Only the modules the paper report app
 # offers can be requested.
 
@@ -444,8 +449,9 @@ later::later(.scheduler, 1)
 # metacheck's API helpers also do since 0.3.3.16 (parse_upload(), metacheck
 # #498: mime missed uploads from .NET and PowerShell). This interface keeps its
 # own reader because it needs the bytes, not a temporary file, to tell a PDF,
-# bibr JSON and a .zip apart and to apply each one's size limit, and because it
-# reports a broken upload instead of treating it as no upload.
+# a Word file, XML, bibr JSON and a .zip apart and to apply each one's size
+# limit, and because it reports a broken upload instead of treating it as no
+# upload.
 .parse_upload <- function(req) {
   body <- req$bodyRaw
   if (is.null(body) || length(body) == 0) {
@@ -493,12 +499,26 @@ later::later(.scheduler, 1)
   # a Word file is a zip archive too; it has the parts [Content_Types].xml and word/document.xml
   is_zip <- identical(head4, as.raw(c(0x50, 0x4b, 0x03, 0x04))) ||
             identical(head4, as.raw(c(0x50, 0x4b, 0x05, 0x06)))
+  # an old Word file (.doc) is a Microsoft compound file with a stream
+  # named "WordDocument" (in UTF-16); an Excel or PowerPoint file has none
+  head8 <- if (length(raw) >= 8) raw[1:8] else raw
+  is_doc <- identical(head8, as.raw(c(0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1))) &&
+            length(grepRaw(iconv("WordDocument", "UTF-8", "UTF-16LE", toRaw = TRUE)[[1]],
+                           raw, fixed = TRUE))
+  # XML starts with "<", after a byte order mark and white space, if any
+  start <- raw[seq_len(min(length(raw), 1024))]
+  if (length(start) >= 3 && identical(start[1:3], as.raw(c(0xef, 0xbb, 0xbf)))) start <- start[-(1:3)]
+  start <- start[!start %in% as.raw(c(0x20, 0x09, 0x0a, 0x0d))]
+  is_xml <- length(start) > 0 && identical(start[1], charToRaw("<"))
   kind <- if (identical(head4, charToRaw("%PDF"))) "pdf"
           else if (is_zip && length(grepRaw("[Content_Types].xml", raw, fixed = TRUE)) &&
                    length(grepRaw("word/document.xml", raw, fixed = TRUE))) "docx"
           else if (is_zip) "zip"
+          else if (is_doc) "doc"
+          else if (is_xml) "xml"
           else if (length(raw) && rawToChar(raw[1]) %in% c("{", "[")) "json"
-          else stop("The file is not a PDF, Word (.docx), bibr JSON or a .zip file.", call. = FALSE)
+          else stop("The file is not a PDF, Word (.docx or .doc), XML (such as JATS), bibr JSON or a .zip file.",
+                    call. = FALSE)
   if (kind == "zip" && length(raw) > MAX_ZIP_BYTES) {
     stop("The .zip file is larger than 500 MB. Leave out large data or output files that do not need checking, and try again.", call. = FALSE)
   }
@@ -628,7 +648,9 @@ later::later(.scheduler, 1)
   if (!kind %in% c("report", "check", "convert", "repocheck")) {
     stop("kind must be report, check, convert or repocheck.", call. = FALSE)
   }
-  if (kind == "convert" && up$kind != "pdf") stop("convert needs a PDF.", call. = FALSE)
+  if (kind == "convert" && !up$kind %in% c("pdf", "doc", "docx", "xml")) {
+    stop("convert needs a PDF, Word or XML file.", call. = FALSE)
+  }
   if (kind == "repocheck" && !up$kind %in% c("zip", "url")) {
     stop("repocheck needs a .zip file of a data and code folder, or a link to an online repository (field 'url').", call. = FALSE)
   }
@@ -646,8 +668,9 @@ later::later(.scheduler, 1)
     stop("Earlier downloaded files (field 'downloaded') are used only by a report or check of a paper.", call. = FALSE)
   }
   psyarxiv <- if (up$kind == "psyarxiv") .psyarxiv_id(up$fields$psyarxiv) else NULL
-  # without bibr, a GROBID server (METACHECK_GROBID_URL) converts the PDF
-  if (up$kind %in% c("pdf", "docx", "psyarxiv") && !nzchar(Sys.getenv("BIBR_API_URL")) &&
+  # without bibr, a GROBID server (METACHECK_GROBID_URL) converts the PDF (a
+  # .docx or XML file metacheck reads itself)
+  if (up$kind %in% c("pdf", "doc", "psyarxiv") && !nzchar(Sys.getenv("BIBR_API_URL")) &&
       !nzchar(Sys.getenv("METACHECK_GROBID_URL"))) {
     stop("This server has no PDF converter (bibr or GROBID): send bibr JSON instead of a PDF.", call. = FALSE)
   }
@@ -805,7 +828,7 @@ later::later(.scheduler, 1)
 # ---- endpoints -----------------------------------------------------------------
 
 #* @apiTitle metacheck on SURF Research Cloud
-#* @apiDescription Send a scientific paper (PDF, or bibr JSON) and get metacheck's report or results back, or a .zip of a data and code folder and get a report on it. PDFs are converted with bibr on SURF Research Cloud, or with a GROBID server (TU/e's by default) when bibr fails. Uploads are deleted once processed, results one hour after they are finished.
+#* @apiDescription Send a scientific paper (PDF, Word .docx or .doc, XML such as JATS, or bibr JSON) and get metacheck's report or results back, or a .zip of a data and code folder and get a report on it. Word .docx and XML files are read by metacheck itself. PDFs are converted with bibr on SURF Research Cloud, or with a GROBID server (TU/e's by default) when bibr fails; a .doc file is first made into a PDF. Uploads are deleted once processed, results one hour after they are finished.
 
 source(file.path(API_DIR, "bibr_client.R"))
 source(file.path(API_DIR, "notify.R"))
@@ -907,7 +930,7 @@ function() {
 #* @post /jobs
 #* @parser multi
 #* @parser octet
-#* @param file:file The PDF, Word (.docx) or bibr JSON (at most 50 MB), or for repocheck a .zip (at most 500 MB)
+#* @param file:file The PDF, Word (.docx or .doc), XML (such as JATS) or bibr JSON (at most 50 MB), or for repocheck a .zip (at most 500 MB)
 #* @param url for repocheck, instead of a file: a link to an online repository (GitHub, OSF, Zenodo, ...)
 #* @param psyarxiv for report or check, instead of a file: a PsyArXiv preprint's link, DOI or id (the server fetches its PDF from PsyArXiv)
 #* @param kind "report" (default), "check", "convert" or "repocheck"
@@ -971,11 +994,11 @@ function(id, res) {
   res
 }
 
-#* Make a metacheck report (HTML) from a PDF or bibr JSON, in one call
+#* Make a metacheck report (HTML) from a PDF, Word or XML file, or bibr JSON, in one call
 #* @post /report
 #* @parser multi
 #* @parser octet
-#* @param file:file The PDF or bibr JSON
+#* @param file:file The PDF, Word (.docx or .doc) or XML file, or bibr JSON
 #* @param psyarxiv for report or check, instead of a file: a PsyArXiv preprint's link, DOI or id (the server fetches its PDF from PsyArXiv)
 #* @param report_type "checklist" for the checklist report (every check sorted by its result: to fix, to improve, ...); default the full report
 #* @param modules Comma-separated module names (optional; see GET /modules)
@@ -983,11 +1006,11 @@ function(id, res) {
 #* @param run_code "true" to also fetch the repository the paper links to, run its code in the sandbox and compare the results with the paper (default false)
 function(req, res) .one_call(req, res, "report")
 
-#* Run metacheck modules on a PDF or bibr JSON and return the results as JSON, in one call
+#* Run metacheck modules on a PDF, Word or XML file, or bibr JSON, and return the results as JSON, in one call
 #* @post /check
 #* @parser multi
 #* @parser octet
-#* @param file:file The PDF or bibr JSON
+#* @param file:file The PDF, Word (.docx or .doc) or XML file, or bibr JSON
 #* @param psyarxiv for report or check, instead of a file: a PsyArXiv preprint's link, DOI or id (the server fetches its PDF from PsyArXiv)
 #* @param report_type "checklist" for the checklist report (every check sorted by its result: to fix, to improve, ...); default the full report
 #* @param modules Comma-separated module names (optional; see GET /modules)
@@ -997,11 +1020,11 @@ function(req, res) .one_call(req, res, "report")
 #* @param paper "true" to include the paper as converted (bibr JSON: its full text, sections, references, tables, ...) as `paper` (optional, default false)
 function(req, res) .one_call(req, res, "check")
 
-#* Convert a PDF to bibr JSON, in one call
+#* Convert a PDF, Word or XML file to bibr JSON, in one call
 #* @post /convert
 #* @parser multi
 #* @parser octet
-#* @param file:file The PDF
+#* @param file:file The PDF, Word (.docx or .doc) or XML file
 #* @param crossref "true" to let bibr complete the references through Crossref (sends the reference list to Crossref; default false)
 function(req, res) .one_call(req, res, "convert")
 
