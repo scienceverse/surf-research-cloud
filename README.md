@@ -253,8 +253,8 @@ only those preprints, for testing or to redo one.
   The page has no form for it now; to use it, set the mail settings and bring back
   the form (git history of `site/psyarxiv-reports/`).
 - A preprint whose file is a Word document (`.docx`, about one in four new ones) is
-  sent to bibr as it is: bibr reads .docx natively. An old `.doc` (none in a sample of
-  200 preprints from 2017 to 2026) is refused.
+  read by metacheck itself (see "Word and XML files" below). An old `.doc` (none in a
+  sample of 200 preprints from 2017 to 2026) is refused.
 
 Tested on 22 October 2026 with a local plumber server and the real helpers,
 endpoints and page: list, report view, unknown id, feedback saved, wrong and right
@@ -464,9 +464,9 @@ metacheck_llm=ollama-cpu
   (`metacheck_docx_image`, `gotenberg/gotenberg:8.38.1-libreoffice`, about 0.45 GB),
   in Docker as the service `metacheck-docx`, reachable only from the workspace
   (`127.0.0.1:3000`), with at most 2 GB of memory. Without bibr, the web interface
-  sends it a Word file (`.docx`, about a quarter of PsyArXiv's preprints), gives the
-  PDF it returns to GROBID, and says so at the top of the report (`converter`:
-  `word+grobid`). It also needs Docker.
+  sends it an old Word file (`.doc`; a `.docx` metacheck reads itself, see "Word and
+  XML files"), gives the PDF it returns to GROBID, and says so at the top of the report
+  (`converter`: `word+grobid`). It also needs Docker.
 - `metacheck_llm = ollama-cpu` runs Ollama with `metacheck_llm_model` on the
   processors, with half the processor weight of other programs (`CPUWeight=50`),
   so the website and code runs keep theirs. On a 2-core workspace (October 2026),
@@ -683,16 +683,43 @@ folder. It follows the same switch as the app: open to anyone while
 
 | Request | Send (form field `file`) | Get |
 |---|---|---|
-| `POST /api/jobs` | PDF or bibr JSON; `kind` = `report` (default), `check` or `convert`; optional `modules`, `report=true`. Or a .zip with `kind` = `repocheck` | at once (HTTP 202): the job's `id`, `status_url` and `result_url` |
+| `POST /api/jobs` | a paper (PDF, Word `.docx` or `.doc`, XML such as JATS) or bibr JSON; `kind` = `report` (default), `check` or `convert`; optional `modules`, `report=true`. Or a .zip with `kind` = `repocheck` | at once (HTTP 202): the job's `id`, `status_url` and `result_url` |
 | `GET /api/jobs/<id>` | | `status` (`queued`, `running`, `done`, `failed`), `step` (such as "running module 3 of 7: stat_check"), `position` in the queue, for a folder check `progress` (0 to 1), `error`; fields without a value are left out |
 | `GET /api/jobs/<id>/result` | | the result once `done`; HTTP 409 before that, 422 with `error` if the job failed |
 | `GET /api/jobs/<id>/files` | | for a job with `keep_files=true`: the .zip of the kept files (see below); HTTP 404 when there is none |
-| `POST /api/report` | PDF or bibr JSON; optional `modules` | the HTML report (self-contained) |
-| `POST /api/check` | PDF or bibr JSON; optional `modules`, `report=true` | module results as JSON (and `report_html`) |
-| `POST /api/convert` | PDF | bibr's JSON |
+| `POST /api/report` | a paper or bibr JSON; optional `modules` | the HTML report (self-contained) |
+| `POST /api/check` | a paper or bibr JSON; optional `modules`, `report=true` | module results as JSON (and `report_html`) |
+| `POST /api/convert` | a paper (PDF, Word or XML) | bibr's JSON (export schema 12.x) |
 | `POST /api/repocheck` | .zip of a data and code folder, or instead a field `url` with a link to an online repository; optional `modules` = an installed module, `human_participants` = `true`/`false` | the HTML report of `repo_check`, `code_check` and `data_check`, or of the installed module |
 | `GET /api/modules` | | the modules that may be requested, the default set, and (`installed`) the modules installed on this server |
 | `GET /api/health` | | status, whether bibr answers, metacheck version |
+
+### Word and XML files
+
+A paper can be sent as a PDF, a Word file or an XML file; the server tells them
+apart by their contents, not their names (api.R, `.parse_upload()`).
+
+- A Word file (`.docx`) and an XML file are read by metacheck itself
+  (`metacheck::read()`; worker.R, `.read_paper()`), without bibr or GROBID: it reads
+  the document's own structure, and a `.docx`'s references from the citation
+  manager's fields (Zotero, Mendeley, EndNote, Word's own sources). XML is any
+  format metacheck reads: JATS (a publisher's, PubMed Central's, or Quarto's
+  `format: jats`), Elsevier, Wiley and the others. With `crossref=true` the
+  reference list is matched at Crossref (`metacheck::add_bib_match()`), as GROBID's
+  conversion does. The result's `converter` is `metacheck`, and the report says at the
+  top that metacheck read the file itself. For `kind=convert`, and for a check with
+  `paper=true`, the paper is written as bibr JSON (`metacheck::paper_write(schema_version
+  = "12.0")`).
+- An old Word file (`.doc`, a Microsoft compound file with a `WordDocument` stream)
+  goes to bibr, or, without bibr, is made into a PDF by LibreOffice
+  (`metacheck_docx_converter = local`) for GROBID, as a `.docx` was before.
+
+Tested on 6 December 2026 with metacheck 0.5.2.2 and the worker run locally: an APA
+article in JATS (595 text rows, 78 references, all 78 matched at Crossref in 37 s),
+Quarto's JATS test file (`kind=convert`), and a Word manuscript of 8,172 words (303
+text rows, 51 references, report in 5 s). The upload check recognised a `.docx`, a
+`.doc`, XML with and without a byte order mark, a PDF and bibr JSON, and refused plain
+text and an Excel-type compound file.
 
 `keep_files=true` (13 November 2026; `report` and `check` with `run_code=true`):
 the job also keeps the files its checks downloaded from the paper's repositories
