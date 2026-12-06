@@ -706,8 +706,8 @@ apart by their contents, not their names (api.R, `.parse_upload()`).
   format metacheck reads: JATS (a publisher's, PubMed Central's, or Quarto's
   `format: jats`), Elsevier, Wiley and the others. With `crossref=true` the
   reference list is matched at Crossref (`metacheck::add_bib_match()`), as GROBID's
-  conversion does. The result's `converter` is `metacheck`, and the report says at the
-  top that metacheck read the file itself. For `kind=convert`, and for a check with
+  conversion does. The result's `converter` is `metacheck`; the report has no note
+  about the conversion at its top, as it has for a PDF. For `kind=convert`, and for a check with
   `paper=true`, the paper is written as bibr JSON (`metacheck::paper_write(schema_version
   = "12.0")`).
 - An old Word file (`.doc`, a Microsoft compound file with a `WordDocument` stream)
