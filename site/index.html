@@ -27,10 +27,10 @@
     <!-- 1. Metacheck on a paper -->
     <section class="tool" id="tool-report" data-kind="report">
       <h2>Run Metacheck on a Paper</h2>
-      <p class="lead">Upload a paper as a PDF or bibr JSON file and receive Metacheck's report as a web page.</p>
-      <label class="drop" data-accept="pdf-json">
-        <input type="file" accept=".pdf,.json,application/pdf,application/json">
-        <span class="drop-text">Choose a PDF, or drop it here</span>
+      <p class="lead">Upload a single paper as a publisher's XML file, a JATS file (for example from a Quarto document), a Word file (.docx) with references from a reference manager, a PDF or older Word file (.doc), which is converted to a PDF, or a <a href="https://github.com/scienceverse/bibr" target="_blank" rel="noopener">bibr</a> JSON file. You receive Metacheck's report as a web page.</p>
+      <label class="drop" data-accept="paper">
+        <input type="file" accept=".xml,.docx,.pdf,.doc,.json,application/xml,text/xml,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf,application/msword,application/json">
+        <span class="drop-text">Choose a file, or drop it here</span>
       </label>
       <details class="checks">
         <summary>Checks <span class="checks-count"></span></summary>

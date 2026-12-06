@@ -275,7 +275,9 @@ function setupPaperTool(section, kind) {
   const input = label.querySelector("input[type=file]");
   const text = label.querySelector(".drop-text");
   const button = section.querySelector("button.go");
-  const allowJson = label.dataset.accept === "pdf-json";
+  // "paper": a PDF, Word (.docx or .doc) or XML file (such as JATS), or bibr
+  // JSON (api.R, .parse_upload(), which tells them apart by their contents)
+  const allowPaper = label.dataset.accept === "paper";
   let chosen = null;
 
   function choose(file) {
@@ -284,10 +286,12 @@ function setupPaperTool(section, kind) {
     label.classList.remove("has-file");
     if (!file) return;
     const isPdf = /\.pdf$/i.test(file.name) || file.type === "application/pdf";
-    const isJson = /\.json$/i.test(file.name) || file.type === "application/json";
+    const isOther = /\.(xml|docx|doc|json)$/i.test(file.name) ||
+      ["application/xml", "text/xml", "application/json", "application/msword",
+       "application/vnd.openxmlformats-officedocument.wordprocessingml.document"].includes(file.type);
     const ui = statusArea(section);
-    if (!(isPdf || (allowJson && isJson))) {
-      ui.error(allowJson ? "Choose a PDF or a bibr JSON file." : "Choose a PDF file.");
+    if (!(isPdf || (allowPaper && isOther))) {
+      ui.error(allowPaper ? "Choose an XML (such as JATS), Word (.docx or .doc), PDF or bibr JSON file." : "Choose a PDF file.");
       return;
     }
     if (file.size > LIMITS.paper) {
