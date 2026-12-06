@@ -1060,6 +1060,7 @@
       loop:
         - { src: api/api.R, dest: api.R }
         - { src: api/worker.R, dest: worker.R }
+        - { src: api/paper_input.R, dest: paper_input.R }
         - { src: api/psyarxiv_reports.R, dest: psyarxiv_reports.R }
         - { src: api/psyarxiv-reports-generate.R, dest: psyarxiv-reports-generate.R }
         - { src: api/notify.R, dest: notify.R }

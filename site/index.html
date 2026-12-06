@@ -32,6 +32,10 @@
         <input type="file" accept=".xml,.docx,.pdf,.doc,.json,application/xml,text/xml,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf,application/msword,application/json">
         <span class="drop-text">Choose a file, or drop it here</span>
       </label>
+      <label class="repo-link"><span>Or paste a link to the paper's file</span>
+        <input type="url" class="paper-url" placeholder="https://example.org/paper.pdf" autocomplete="off">
+      </label>
+      <p class="note">For a link, the server downloads the file itself (a PDF, Word or XML file, at most 50 MB). Use the link of the file, such as the "Download PDF" link, not of the web page about the paper.</p>
       <details class="checks">
         <summary>Checks <span class="checks-count"></span></summary>
         <p class="note">The default checks need no other service and are quick. The others contact services such as Crossref, PubPeer, the Retraction Watch database, OSF or GitHub, and can take several minutes.</p>

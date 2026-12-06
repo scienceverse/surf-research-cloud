@@ -20,6 +20,8 @@ suppressPackageStartupMessages(library(metacheck))
 source(file.path("metacheck-plumber", "utils", "validators.R"))
 source(file.path("metacheck-plumber", "utils", "helpers.R"))
 source("bibr_client.R")
+# what kind of file a paper is, and whether an address is public (also api.R's)
+source("paper_input.R")
 # only the checks in LLM_MODULES (the power check) use the model
 source("llm_modules.R")
 # models tried before this server's own (metacheck_llm_first_*)
@@ -764,6 +766,93 @@ KEEP_FILES_ZIP_SECONDS <- 240
   list(path = dest, ext = ext, title = rec$title %||% "", version = rec$version %||% NA)
 }
 
+# A paper fetched from a link (job$paper_url, checked by api.R's
+# .check_paper_url()): the file itself, a PDF, Word (.docx or .doc) or XML
+# file, or bibr JSON, at most 50 MB. Each address is checked before it is
+# asked for, redirects included (at most 5), and the connection goes to the
+# very address that was checked (curl's `resolve`), so a link cannot make
+# this server fetch from itself or from SURF's private network, also not
+# through a redirect or a name that gives another address when it is looked
+# up again. A web page (a publisher's page about the paper) is refused with
+# advice. `limit`: the largest file, in bytes. Returns list(path, ext, kind).
+.fetch_paper_link <- function(url, job_dir, limit = 50 * 1024^2) {
+  dest <- file.path(job_dir, "input-from-link")
+  ua <- "metacheck SURF Research Cloud server (scienceverse/surf-research-cloud)"
+  accept <- paste("application/pdf, application/xml, text/xml,",
+                  "application/vnd.openxmlformats-officedocument.wordprocessingml.document,",
+                  "application/msword, */*;q=0.5")
+  for (hop in 0:5) {
+    u <- httr2::url_parse(url)
+    scheme <- tolower(u$scheme %||% "")
+    if (!scheme %in% c("http", "https") || !nzchar(u$hostname %||% "")) {
+      stop("The link leads to an address that is not a web address (http or https): ", url, call. = FALSE)
+    }
+    host <- tolower(u$hostname)
+    ips <- .public_ips(host)
+    ip <- c(ips[!grepl(":", ips, fixed = TRUE)], ips)[[1]]   # IPv4 when there is one
+    port <- if (nzchar(u$port %||% "")) as.integer(u$port) else if (scheme == "https") 443L else 80L
+    pin <- sprintf("%s:%d:%s", host, port, if (grepl(":", ip, fixed = TRUE)) paste0("[", ip, "]") else ip)
+    # The R curl package calls the progress function with two pairs of
+    # numbers, c(total, so far) for the download and for the upload; FALSE
+    # stops the download, which R then reports as an interruption (as for
+    # Ctrl+C), not as an error.
+    too_large <- FALSE
+    resp <- tryCatch(
+      httr2::request(url) |>
+        httr2::req_headers(`User-Agent` = ua, Accept = accept) |>
+        httr2::req_options(followlocation = 0L, resolve = pin, noprogress = 0L,
+                           xferinfofunction = function(down, up) {
+                             if (down[2] > limit) too_large <<- TRUE
+                             !too_large
+                           }) |>
+        httr2::req_timeout(180) |>
+        httr2::req_error(is_error = function(r) FALSE) |>
+        httr2::req_perform(path = dest),
+      interrupt = function(e) {
+        unlink(dest)
+        if (!too_large) stop("The download from ", host, " was interrupted.", call. = FALSE)
+        stop("The file at the link is larger than ", round(limit / 1024^2), " MB.", call. = FALSE)
+      },
+      error = function(e) {
+        unlink(dest)
+        if (too_large) stop("The file at the link is larger than ", round(limit / 1024^2), " MB.", call. = FALSE)
+        stop("The file could not be downloaded from ", host, " (", conditionMessage(e), ").", call. = FALSE)
+      })
+    status <- httr2::resp_status(resp)
+    if (status %in% c(301, 302, 303, 307, 308)) {
+      loc <- httr2::resp_header(resp, "location")
+      if (is.null(loc) || !nzchar(loc)) stop("The link redirects without saying where to.", call. = FALSE)
+      url <- xml2::url_absolute(loc, url)
+      next
+    }
+    if (status != 200) {
+      unlink(dest)
+      stop("The link gave an error (HTTP ", status, ")",
+           if (status %in% c(401, 403)) paste(": the file is not public, or the website refuses automated",
+                                              "downloads. Download the file yourself and upload it instead.")
+           else ".", call. = FALSE)
+    }
+    raw <- readBin(dest, "raw", file.size(dest))
+    kind <- .paper_kind(raw)
+    rm(raw)
+    if (is.na(kind) || kind %in% c("html", "zip")) {
+      unlink(dest)
+      stop(if (identical(kind, "html")) {
+             paste("The link leads to a web page, not to the paper's file. Paste the link of the file itself",
+                   "(for example the \"Download PDF\" link), or download the file and upload it.")
+           } else if (identical(kind, "zip")) {
+             "The link leads to a .zip file; a folder with data and code is checked as a repository."
+           } else "The file at the link is not a PDF, Word (.docx or .doc) or XML file.",
+           call. = FALSE)
+    }
+    path <- file.path(job_dir, paste0("input.", kind))
+    file.rename(dest, path)
+    return(list(path = path, ext = paste0(".", kind), kind = kind))
+  }
+  unlink(dest)
+  stop("The link redirects more than 5 times.", call. = FALSE)
+}
+
 # reproducibility_check's run_results as the JSON result keeps them: one row
 # per run script with its outcome and how long it ran, when it started and
 # ended and its exit status (for a TRO; metacheck's R/provenance.R). Left out:
@@ -835,6 +924,17 @@ do_job <- function(job_dir, keys = list()) {
       input <- pp$path
       ext <- pp$ext
       job$input_kind <- if (identical(ext, ".docx")) "docx" else "pdf"
+    }
+    # a link to a paper's file: download it, then go on as for an uploaded
+    # file of that kind
+    if (identical(job$input_kind, "link")) {
+      .set_status(job_dir, step = paste("downloading the paper from",
+                                        sub("^https?://([^/:]+).*$", "\\1", job$paper_url, ignore.case = TRUE)))
+      pl <- .fetch_paper_link(job$paper_url, job_dir)
+      unlink(input)
+      input <- pl$path
+      ext <- pl$ext
+      job$input_kind <- pl$kind
     }
 
     # 1. the paper: a .docx or XML file read by metacheck itself; or bibr

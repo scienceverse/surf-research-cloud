@@ -35,6 +35,17 @@ function baseName(name) {
   return (name || "").replace(/^.*[\\/]/, "").replace(/\.[^.]*$/, "") || "paper";
 }
 
+// The name for a paper fetched from a link, as the server names it (api.R,
+// .link_name()): the file name in the link, without the extension of a file
+// the server takes.
+function linkName(url) {
+  const last = url.replace(/^https?:\/\/[^\/]+/i, "").replace(/[?#].*$/, "")
+    .split("/").filter(Boolean).slice(-1)[0] || "";
+  let name = last.replace(/\.(pdf|docx?|xml|json|html?)$/i, "");
+  try { name = decodeURIComponent(name); } catch (e) { /* keep it as it is */ }
+  return name.replace(/[\\\/:*?"<>|]/g, "_") || "paper";
+}
+
 async function errorText(response) {
   try {
     const j = await response.json();
@@ -278,13 +289,39 @@ function setupPaperTool(section, kind) {
   // "paper": a PDF, Word (.docx or .doc) or XML file (such as JATS), or bibr
   // JSON (api.R, .parse_upload(), which tells them apart by their contents)
   const allowPaper = label.dataset.accept === "paper";
-  let chosen = null;
+  // a link to the paper's file, which the server downloads (api.R, field
+  // paper_url); only the report tool has one
+  const urlInput = section.querySelector(".paper-url");
+  const emptyText = text.textContent;
+  let chosen = null;   // { file } or { url }
 
-  function choose(file) {
+  function reset() {
     chosen = null;
     button.disabled = true;
     label.classList.remove("has-file");
+    text.textContent = emptyText;
+  }
+
+  // A link replaces a chosen file, and the other way round.
+  if (urlInput) {
+    urlInput.addEventListener("input", () => {
+      const url = urlInput.value.trim();
+      if (url) {
+        reset();
+        input.value = "";
+        section.querySelector(".status").hidden = true;
+        chosen = { url };
+        button.disabled = false;
+      } else if (chosen && chosen.url) {
+        reset();
+      }
+    });
+  }
+
+  function choose(file) {
+    reset();
     if (!file) return;
+    if (urlInput) urlInput.value = "";
     const isPdf = /\.pdf$/i.test(file.name) || file.type === "application/pdf";
     const isOther = /\.(xml|docx|doc|json)$/i.test(file.name) ||
       ["application/xml", "text/xml", "application/json", "application/msword",
@@ -299,7 +336,7 @@ function setupPaperTool(section, kind) {
       return;
     }
     section.querySelector(".status").hidden = true;
-    chosen = file;
+    chosen = { file };
     text.textContent = file.name + " (" + sizeText(file.size) + ")";
     label.classList.add("has-file");
     button.disabled = false;
@@ -328,8 +365,13 @@ function setupPaperTool(section, kind) {
       // metacheck's checklist report: every check sorted by its result
       fields.report_type = "checklist";
     }
-    const file = chosen;
-    start(section, async () => ({ file, filename: file.name, name: baseName(file.name) }), kind, fields);
+    const c = chosen;
+    if (c.url) {
+      fields.paper_url = c.url;
+      start(section, async () => ({ file: null, filename: null, name: linkName(c.url) }), kind, fields);
+      return;
+    }
+    start(section, async () => ({ file: c.file, filename: c.file.name, name: baseName(c.file.name) }), kind, fields);
   });
 }
 
