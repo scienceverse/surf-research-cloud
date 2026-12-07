@@ -282,8 +282,9 @@ The server itself stops a job only 10 minutes after its limit
 returns nothing, not even the report on what did run. Packages the images lack are installed
 first (`install_missing = TRUE`), in a container of their own: the only container
 with the network, running only the guard's own install script, for packages from
-CRAN (ready built, from Posit's package manager) and PyPI (wheels only). Packages
-from GitHub or other links are not installed. They go into the guard's packages
+CRAN (ready built, from Posit's package manager; a package CRAN no longer has comes
+from Bioconductor or, built from source, from the CRAN Archive) and PyPI (wheels
+only). Packages from GitHub or other links are not installed. They go into the guard's packages
 folder for the job (`/var/lib/metacheck-sandbox-lib`, on the large disk), which the
 code may also write in (since metacheck 0.4.3: a package can keep data in its own
 folder, as `zipcodeR::download_zip_data()` does); the code itself still runs

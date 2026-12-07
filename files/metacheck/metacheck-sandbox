@@ -419,7 +419,10 @@ def check_run(job, args):
 # guard takes only the package names from metacheck's install script, keeps
 # the CRAN (R) and PyPI (Python) ones whose names it accepts, and runs its own
 # install script, from a folder only root can write. R packages come ready
-# built from Posit's package manager for the image's Ubuntu release; Python
+# built from Posit's package manager for the image's Ubuntu release; one CRAN
+# does not have (any more) is installed from Bioconductor or, built from
+# source, from the newest version in the CRAN Archive, both at addresses made
+# from the checked package name alone (scienceverse/metacheck#617). Python
 # packages only as ready-built wheels (--only-binary), so no package's own
 # build code runs. A package the image already has is not installed again.
 # The results go where metacheck reads them, in the same form.
@@ -512,8 +515,44 @@ def r_install_script(request):
         'srcs <- c(%s)' % srcs,
         'cran <- c(%s)' % cran,
         'out <- list()',
+        # A package CRAN does not have (any more): Bioconductor, then the newest
+        # version in the CRAN Archive, as metacheck's own install script does
+        # (scienceverse/metacheck#617: Smisc). Both addresses are built from the
+        # package name alone, which CRAN_NAME_RE checked, and the tarball's name
+        # comes from cran.r-project.org's own listing. Compiled from source.
+        'usable <- function(pkg) file.exists(file.path(lib, pkg, "DESCRIPTION")) && requireNamespace(pkg, quietly = TRUE, lib.loc = lib)',
+        # what an install said, kept for the message: a failed one may only warn
+        'last_log <- character(0)',
+        'logged <- function(expr) withCallingHandlers(expr,',
+        '  warning = function(w) { last_log <<- c(last_log, conditionMessage(w)); invokeRestart("muffleWarning") },',
+        '  error = function(e) last_log <<- c(last_log, conditionMessage(e)))',
+        'bioc_known <- NULL',
+        'from_bioc <- function(pkg) {',
+        '  if (is.null(bioc_known)) bioc_known <<- tryCatch({',
+        '    if (!requireNamespace("BiocManager", quietly = TRUE)) install.packages("BiocManager", lib = lib, quiet = TRUE)',
+        '    rownames(utils::available.packages(repos = BiocManager::repositories()))',
+        '  }, error = function(e) character(0))',
+        '  if (!pkg %in% bioc_known) return(NA_character_)',
+        '  last_log <<- character(0)',
+        '  try(logged(BiocManager::install(pkg, lib = lib, update = FALSE, ask = FALSE, quiet = TRUE)), silent = TRUE)',
+        '  if (usable(pkg)) "" else paste0("installing it from Bioconductor failed: ", substr(paste(unique(last_log), collapse = " | "), 1, 300))',
+        '}',
+        'from_archive <- function(pkg) {',
+        '  base <- paste0("https://cran.r-project.org/src/contrib/Archive/", pkg, "/")',
+        '  listing <- suppressWarnings(tryCatch(readLines(base, warn = FALSE), error = function(e) character(0)))',
+        '  hits <- grep(paste0(pkg, "_[0-9][^\\"\']*\\\\.tar\\\\.gz"), listing, value = TRUE)',
+        '  if (!length(hits)) return(NA_character_)',
+        '  dates <- sub(".*(\\\\d{4}-\\\\d{2}-\\\\d{2} \\\\d{2}:\\\\d{2}).*", "\\\\1", hits)',
+        '  tarball <- regmatches(hits, regexpr(paste0(pkg, "_[0-9][^\\"\']*\\\\.tar\\\\.gz"), hits))[order(dates, decreasing = TRUE)][1]',
+        '  if (!requireNamespace("remotes", quietly = TRUE)) install.packages("remotes", lib = lib, quiet = TRUE)',
+        '  last_log <<- character(0)',
+        '  try(logged(remotes::install_url(paste0(base, tarball), lib = lib, upgrade = "never", dependencies = TRUE, quiet = TRUE)), silent = TRUE)',
+        '  if (usable(pkg)) "" else paste0("installing it from the CRAN Archive failed: ", substr(paste(unique(last_log), collapse = " | "), 1, 300))',
+        '}',
         'for (i in seq_along(pkgs)) {',
         '  pkg <- pkgs[i]',
+        '  src <- srcs[i]',
+        '  via_archive <- FALSE',
         '  res <- if (!cran[i]) {',
         '    list(ok = FALSE, msg = "%s")' % R_CRAN_ONLY,
         '  } else if (nzchar(system.file(package = pkg))) {',
@@ -524,11 +563,20 @@ def r_install_script(request):
         '      warning = function(w) warns <<- c(warns, conditionMessage(w)))',
         '    if (!requireNamespace(pkg, quietly = TRUE)) {',
         '      na <- unique(grep("is not available", warns, value = TRUE, fixed = TRUE))',
-        '      stop(if (length(na) > 0) paste(na, collapse = "; ") else "installed but package is not loadable")',
+        '      if (!length(na)) stop("installed but package is not loadable")',
+        '      msg <- paste(na, collapse = "; ")',
+        '      bioc <- from_bioc(pkg)',
+        '      if (identical(bioc, "")) src <- "bioc"',
+        '      else {',
+        '        if (!is.na(bioc)) msg <- paste0(msg, "; ", bioc)',
+        '        archive <- from_archive(pkg)',
+        '        if (identical(archive, "")) via_archive <- TRUE',
+        '        else stop(paste0(msg, "; ", if (is.na(archive)) "not in the CRAN Archive either" else archive))',
+        '      }',
         '    }',
         '    list(ok = TRUE, msg = "")',
         '  }, error = function(e) list(ok = FALSE, msg = conditionMessage(e)))',
-        '  out[[i]] <- data.frame(package = pkg, source = srcs[i], installed = res$ok, message = res$msg)',
+        '  out[[i]] <- data.frame(package = pkg, source = src, installed = res$ok, message = res$msg, via_archive = via_archive)',
         '  saveRDS(do.call(rbind, out), "/sandbox/.install_results.rds")',
         '}',
         ''])

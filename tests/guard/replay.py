@@ -59,6 +59,14 @@ with open("/out/install_guard.py", "w") as fh:
         ("six", "pypi", "six"),
         ("no-such-package-mc-test", "pypi", "no-such-package-mc-test"),
         ("frompgithub", "github", None)]))
+# The guard's own R install script, run by run.sh in the R image: Smisc left
+# CRAN and is installed from the CRAN Archive (scienceverse/metacheck#617),
+# a package CRAN never had is not, nor is one from GitHub
+with open("/out/install_guard.R", "w") as fh:
+    fh.write(guard.r_install_script([
+        ("Smisc", "cran", True),
+        ("nosuchpackagemctest", "cran", True),
+        ("frompgithub", "github", False)]))
 
 # What must still be refused, as changes of a run metacheck sent
 run = calls[3][1:]                      # an R run in "Analysis (final)"
