@@ -47,6 +47,19 @@ print(\"install script: %s %s\" % (\"ok\" if ok else \"WRONG\", r))
 raise SystemExit(0 if ok else 1)
 "' && echo "  ($img)" || { echo "install script failed in $img"; status=1; }
 done
+# 4. The guard's own R install script (written by replay.py), run with the
+#    internet in the R image: Smisc, which left CRAN, is installed from the
+#    CRAN Archive; a package CRAN never had and one from GitHub are not.
+mkdir -p "$work/rlib" "$work/sandbox"
+docker run --rm -v "$(p "$work"):/out" -v "$(p "$work/rlib"):/rlib" -v "$(p "$work/sandbox"):/sandbox" \
+  -e HOME=/tmp -w /sandbox ghcr.io/scienceverse/metacheck_r_large:latest sh -c '
+    Rscript /out/install_guard.R > /dev/null 2>&1; Rscript -e "
+r <- readRDS(\"/sandbox/.install_results.rds\")
+ok <- identical(r\$installed, c(TRUE, FALSE, FALSE)) && isTRUE(r\$via_archive[1]) &&
+  grepl(\"not in the CRAN Archive either\", r\$message[2], fixed = TRUE) &&
+  grepl(\"from CRAN only\", r\$message[3], fixed = TRUE)
+cat(sprintf(\"R install script: %s\\n\", if (ok) \"ok\" else \"WRONG\")); print(r[c(\"package\", \"installed\", \"via_archive\")])
+quit(status = if (ok) 0 else 1)"' || { echo "R install script failed"; status=1; }
 # the containers' files belong to root: removed by a container
 docker run --rm -v "$(p "$work"):/w" python:3.12-slim sh -c 'rm -rf /w/* /w/.[!.]*'
 rm -rf "$work"

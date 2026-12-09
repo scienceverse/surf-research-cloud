@@ -282,8 +282,9 @@ The server itself stops a job only 10 minutes after its limit
 returns nothing, not even the report on what did run. Packages the images lack are installed
 first (`install_missing = TRUE`), in a container of their own: the only container
 with the network, running only the guard's own install script, for packages from
-CRAN (ready built, from Posit's package manager) and PyPI (wheels only). Packages
-from GitHub or other links are not installed. They go into the guard's packages
+CRAN (ready built, from Posit's package manager; a package CRAN no longer has comes
+from Bioconductor or, built from source, from the CRAN Archive) and PyPI (wheels
+only). Packages from GitHub or other links are not installed. They go into the guard's packages
 folder for the job (`/var/lib/metacheck-sandbox-lib`, on the large disk), which the
 code may also write in (since metacheck 0.4.3: a package can keep data in its own
 folder, as `zipcodeR::download_zip_data()` does); the code itself still runs
@@ -526,8 +527,10 @@ means for visitors, and what to do.
   `metacheck-watch.timer`, only with a webhook): the web interface, bibr, GROBID,
   LibreOffice or the language model does not answer, the server of the models
   tried first does not answer or offers none of them, less than 15 GB is free for
-  jobs, or one of the server's API keys was refused, reached its limit or expires
-  within two weeks (see "API keys for the data repositories"). It posts when a
+  jobs, one of the server's API keys was refused, reached its limit or expires
+  within two weeks (see "API keys for the data repositories"), or a new version
+  of metacheck could not be installed (see "Installing new versions by
+  itself"). It posts when a
   problem starts and when it is over, not while it lasts. While the web interface
   does not answer, the keys' problems are not known and stay as they were;
 - with models tried first (see "Models tried first"), once a day from 08:00 Dutch
@@ -1258,6 +1261,20 @@ Every version on `metacheck_ref` goes live this way, also an unfinished one;
 to install only releases, set `metacheck_ref` to a tag. The script changes
 nothing else: the web interface, website and app of this repository still
 change only when the playbook runs.
+
+When installing metacheck fails, the previous version stays installed, and the
+script writes `/var/lib/metacheck-watch/update-failed`: since when, the
+version that could not be installed and the install's last error lines. The
+server watch posts that on Discord (only with a webhook), and again when an
+install works and the script removes the file. Before this, a failure was only
+in the log: on 9 December 2026 the server still checked papers with 0.5.2.3,
+of 6 December, while dev was at 0.5.2.28, and nobody knew.
+
+Before building metacheck, `install-metacheck.R` installs from CRAN the
+packages its DESCRIPTION on GitHub needs (Depends, Imports) that are missing or
+older than it asks for, and the suggested ones (Suggests) that are installed
+but older than it asks for, such as archive >= 1.1.14 for ResearchBox's compact
+archives. The build itself installs no dependencies.
 
 ```
 tail -n 30 /var/log/metacheck/auto-update.log      # what it did
