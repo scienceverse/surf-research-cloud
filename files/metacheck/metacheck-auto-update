@@ -105,17 +105,45 @@ fi
 log "stopping the web interface"
 systemctl stop metacheck-api
 
+# A failed install of metacheck is written to UPDATE_FAILED, which the server
+# watch (api/watch.R) reports to Discord; an install that works removes it.
+# Without it a failure was seen only in this log: on 9 December 2026 the
+# server still checked with 0.5.2.3, of 6 December, while dev was at 0.5.2.28.
+# The file keeps the moment of the first failure ("since"), the version that
+# could not be installed and the install's last error lines.
+UPDATE_FAILED="${UPDATE_FAILED:-/var/lib/metacheck-watch/update-failed}"
+update_failed() {
+  local out=$1 since tmp
+  [ -d "$(dirname "$UPDATE_FAILED")" ] || return 0   # no server watch: no Discord
+  since=$(sed -n 's/^since: //p' "$UPDATE_FAILED" 2>/dev/null | head -n 1)
+  [ -z "$since" ] && since=$(date '+%F %T %Z')
+  tmp="$UPDATE_FAILED.tmp"
+  {
+    echo "since: $since"
+    echo "ref: $METACHECK_REPO@$METACHECK_REF"
+    echo "commit: ${mc_remote:0:10}"
+    echo "error:"
+    grep -E '(ERROR|Error|error)[: ]' "$out" | tail -n 6 | cut -c1-300
+  } > "$tmp" && chmod 0644 "$tmp" && mv "$tmp" "$UPDATE_FAILED"
+}
+
 # 3. install
 ok=true
 if $mc_new || $FORCE; then
   log "installing metacheck from $METACHECK_REPO@$METACHECK_REF"
-  if Rscript "$COMPONENT_DIR/bin/install-metacheck.R" "$METACHECK_REPO" "$METACHECK_REF" >> "$LOG" 2>&1; then
+  out=$(mktemp)
+  if Rscript "$COMPONENT_DIR/bin/install-metacheck.R" "$METACHECK_REPO" "$METACHECK_REF" > "$out" 2>&1; then
+    cat "$out" >> "$LOG"
+    rm -f "$UPDATE_FAILED"
     "$COMPONENT_DIR/bin/fetch-api-helpers.sh" "$METACHECK_REPO" "$METACHECK_REF" "$COMPONENT_DIR" >> "$LOG" 2>&1 \
       || { log "fetching the API helper code failed"; ok=false; }
   else
+    cat "$out" >> "$LOG"
     # R keeps the previous version when an install fails
     log "installing metacheck failed; the previous version stays installed"; ok=false
+    update_failed "$out"
   fi
+  rm -f "$out"
 fi
 if [ -n "${METACHECK_MODULES// /}" ] && [ "$METACHECK_MODULES" != "none" ]; then
   log "updating modules: $METACHECK_MODULES"
