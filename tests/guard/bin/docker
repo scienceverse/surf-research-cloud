@@ -4,6 +4,20 @@
 # containers end at once.
 args <- commandArgs(TRUE)
 cat(jsonlite::toJSON(args), "\n", file = "/out/calls.jsonl", append = TRUE, sep = "")
+# an image with system libraries (metacheck #799): the probe answers that the
+# image is Ubuntu 24.04 and lacks every package asked about; no image was
+# built earlier; the build keeps a copy of the Dockerfile
+if ("--entrypoint" %in% args) {
+  script <- args[length(args)]
+  debs <- strsplit(trimws(sub(".*; for p in (.*?); do .*", "\\1", script)), " +")[[1]]
+  cat("ID=ubuntu\nVERSION_ID=\"24.04\"\nVERSION_CODENAME=noble\n==\n", paste0(debs[nzchar(debs)], "\n"), sep = "")
+  quit(status = 0)
+}
+if (length(args) >= 2 && args[1] == "image" && args[2] == "inspect") quit(status = 1)
+if (length(args) && args[1] == "build") {
+  file.copy(file.path(args[length(args)], "Dockerfile"), "/out/Dockerfile", overwrite = TRUE)
+  quit(status = 0)
+}
 if (length(args) && args[1] == "run") {
   v <- args[which(args == "-v") + 1]
   sb <- sub(":/sandbox$", "", v[grepl(":/sandbox$", v)])

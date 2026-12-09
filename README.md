@@ -292,6 +292,21 @@ without the network. The worker sets `metacheck.docker_lib_volume = FALSE` (the
 guard refuses `docker volume` and mounts its own folder instead) and
 `metacheck.docker_user = "1000:1000"` (the only user the guard accepts).
 
+Some R packages need libraries of the operating system that the images lack
+(tesseract, libgit2, libjq, ...). From metacheck 0.5.2.23 on, the install asks
+the image which of the Ubuntu packages Posit's list names for them it lacks
+(a probe without the network), and builds an image with them from a Dockerfile
+of five fixed lines: FROM an allowed image, `apt-get install` of the missing
+packages as root, and back to the user 1000:1000. The packages then install
+and the code runs in that image, which is removed at the end. The guard builds
+only that exact Dockerfile, with Ubuntu package names, from an allowed image,
+under the name metacheck gives it (`metacheck_run_` and the first 12 characters
+of the Dockerfile's MD5, so a later job with the same needs finds it built), and
+labels it; the build has the network and root inside it only. The reap timer
+removes such an image 3 hours after it was built when no container uses it.
+Before this (surf-research-cloud #48) the guard refused the probe and the build,
+and the run went on without the libraries.
+
 Images (`metacheck_sandbox_images`): `ghcr.io/scienceverse/metacheck_r_large`
 (~750 R packages, JAGS, a JDK, the geospatial stack) and
 `ghcr.io/scienceverse/metacheck_py_large` (the common data-science stack plus
@@ -311,7 +326,8 @@ How the server is protected (`tasks/sandbox.yml`, `files/metacheck/metacheck-san
    web interface and app, is not in the docker group (that would make it equal to
    root). A job finds a `docker` command that calls `/usr/local/sbin/metacheck-sandbox`
    through one sudo rule. That guard accepts only `docker info`, `docker stop` of
-   the job's own containers, and `docker run` exactly as metacheck builds it; it
+   the job's own containers, `docker run` exactly as metacheck builds it, and the
+   probe, build, inspection and removal of an image with system libraries (above); it
    refuses every other option, image, mount or command, rebuilds the command from
    the checked parts and logs every decision (`journalctl -t metacheck-sandbox`).
    `tests/guard/run.sh /path/to/metacheck` checks that the guard lets through
