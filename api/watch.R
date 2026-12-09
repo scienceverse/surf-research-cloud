@@ -108,6 +108,28 @@ if (!is.na(free_gb) && free_gb < MIN_FREE_GB) {
     "Below 10 GB it refuses new checks."), free_gb))
 }
 
+# metacheck could not be updated to the newest version of the branch it is
+# installed from: metacheck-auto-update writes UPDATE_FAILED when the install
+# fails and removes it when one works. Reported once when it starts and once
+# when it is over, like the other problems.
+UPDATE_FAILED <- Sys.getenv("METACHECK_UPDATE_FAILED", file.path(dirname(STATE), "update-failed"))
+if (file.exists(UPDATE_FAILED)) {
+  f <- readLines(UPDATE_FAILED, warn = FALSE)
+  field <- function(k) {
+    v <- sub(paste0("^", k, ": "), "", grep(paste0("^", k, ": "), f, value = TRUE))
+    if (length(v)) v[1] else "?"
+  }
+  err <- trimws(f[seq_along(f) > match("error:", f, nomatch = length(f))])
+  err <- err[nzchar(err)]
+  problems <- c(problems, update = paste0(
+    "metacheck could not be updated to the newest version of ", field("ref"),
+    " (commit ", field("commit"), ") since ", field("since"),
+    ", so the server still checks papers with metacheck ", health$metacheck_version %||% "(version unknown)",
+    ". ", if (length(err)) paste0("The install said: ", paste(err, collapse = " | "), ". "),
+    "The full output is in /var/log/metacheck/auto-update.log; ",
+    "`sudo metacheck-auto-update --force` tries again at once."))
+}
+
 # The data repositories' keys the server provides that were refused or
 # reached their limit (key_problems of /health: metacheck::api_key_status()),
 # and a GitHub key that expires within two weeks: GitHub gives the date with
