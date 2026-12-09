@@ -28,6 +28,9 @@
 #       install script for the CRAN/PyPI packages named in the request,
 #       writing into the job's packages folder (see check_install()).
 #   docker stop --time N repro_...   only a container of the same job
+#   docker run --entrypoint sh ...,  an image with the system libraries a paper's
+#   docker build, image inspect,     R packages need (see "an image with system
+#   rmi -f                           libraries" below)
 #
 # and, for the web interface and a timer:
 #
@@ -38,6 +41,7 @@
 # Every decision is logged (journalctl -t metacheck-sandbox).
 
 import calendar
+import hashlib
 import os
 import re
 import shutil
@@ -377,7 +381,8 @@ def check_run(job, args):
     if len(rest) != 3:
         refuse(job, "expected an image, a command and one file, got %r" % rest)
     image, command, script = rest
-    if image not in IMAGES:
+    run_image = allowed_image(image)
+    if run_image is None:
         refuse(job, "image %r" % image)
     if command not in COMMANDS:
         refuse(job, "command %r" % command)
@@ -407,7 +412,7 @@ def check_run(job, args):
         cmd += ["-v", "%s:%s:%s" % (src, target, mode)]
     for e in env:
         cmd += ["-e", e]
-    cmd += [IMAGES[image], command, script]
+    cmd += [run_image, command, script]
     return cmd
 
 
@@ -592,7 +597,8 @@ def check_install(job, args):
     if len(rest) != 3:
         refuse(job, "expected an image, a command and one file, got %r" % rest)
     image, command, script = rest
-    if image not in IMAGES:
+    run_image = allowed_image(image)
+    if run_image is None:
         refuse(job, "image %r" % image)
     kind = INSTALL_REQUESTS.get((command, script))
     target = "/rlib" if kind == "r" else "/pylib"
@@ -639,8 +645,147 @@ def check_install(job, args):
            "-v", "%s:/sandbox:rw" % mounts["/sandbox"][0],
            "-v", "%s:%s:rw" % (lib_dir(job, lib_kind(target, image)), target),
            "-v", "%s:/install:ro" % folder,
-           IMAGES[image]] + run
+           run_image] + run
     return cmd, folder
+
+
+# ---- an image with system libraries (metacheck 0.5.2.23, #799) --------------------
+#
+# Before installing a paper's R packages, metacheck asks the image which of the
+# Ubuntu packages they need (Posit's list: tesseract, libgit2, libjq, ...) it
+# lacks, and builds an image with them from a Dockerfile of five fixed lines
+# (FROM an allowed image, USER root, apt-get install, USER back). Its scripts
+# then install and run in that image. The guard lets through:
+#
+#   docker run --rm --network none --entrypoint sh --user 1000:1000 IMAGE -c SCRIPT
+#       the probe, only with SCRIPT exactly as metacheck writes it, run
+#       read-only, without capabilities, with small limits
+#   docker build -t metacheck_run_<12 hex> FOLDER
+#       only when FOLDER (in the job's sandbox folder) holds metacheck's
+#       Dockerfile exactly, with Ubuntu package names, and the tag is the
+#       first 12 characters of its MD5 (as metacheck names it, so the same
+#       needs find the same image). The guard builds its own copy, labelled
+#       metacheck-derived; the build has the network, and root only inside it
+#   docker image inspect TAG, docker rmi -f TAG
+#       only for an image the guard built
+#
+# and a run or install with such an image. reap() removes those images when
+# no container uses them, MAX_SANDBOX_HOURS after they were built.
+DERIVED_TAG_RE = re.compile(r"^metacheck_run_[0-9a-f]{12}$")
+DEB_RE = re.compile(r"^[a-z0-9][a-z0-9.+-]*$")
+MAX_DEBS = 100
+DERIVED_LABEL = "metacheck-derived"
+BUILD_ROOT = "/run/metacheck-sandbox-build"    # the guard's copies of the Dockerfiles
+PROBE_PIDS = 64
+PROBE_MEMORY_MB = 512
+APT_RUN_RE = re.compile(r"^RUN apt-get update && apt-get install -y --no-install-recommends "
+                        r"(.+) && rm -rf /var/lib/apt/lists/\*$")
+
+
+def probe_script(debs):
+    """The probe's shell script as metacheck writes it
+    (.repro_docker_image_lacks())."""
+    return ("grep -E '^(ID|VERSION_ID|VERSION_CODENAME)=' /etc/os-release; echo '=='; "
+            "for p in " + " ".join(debs) + "; do "
+            "dpkg-query -W -f='${Status}' \"$p\" 2>/dev/null | grep -q 'ok installed' || echo \"$p\"; done")
+
+
+def is_probe(args):
+    return "--entrypoint" in args
+
+
+def check_probe(job, args):
+    """Checks metacheck's probe of an image; returns the command to run."""
+    if (len(args) != 10 or args[:7] != ["--rm", "--network", "none", "--entrypoint", "sh", "--user", "1000:1000"]
+            or args[8] != "-c"):
+        refuse(job, "probe %r" % args[:9])
+    image, script = args[7], args[9]
+    if image not in IMAGES:
+        refuse(job, "image %r" % image)
+    m = re.search(r"; for p in (.*?); do ", script)
+    debs = m.group(1).split() if m else None
+    if debs is None or len(debs) > MAX_DEBS or not all(DEB_RE.match(d) for d in debs) or script != probe_script(debs):
+        refuse(job, "probe script")
+    return [DOCKER, "run", "--rm", "--pull", "never",
+            "--label", "metacheck-sandbox=1", "--label", "metacheck-job=%s" % job,
+            "--network", "none", "--read-only", "--tmpfs", TMPFS,
+            "--user", "1000:1000", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--pids-limit", str(PROBE_PIDS), "--memory", "%dm" % PROBE_MEMORY_MB,
+            "--entrypoint", "sh", IMAGES[image], "-c", script]
+
+
+def check_build(job, args):
+    """Checks metacheck's `docker build -t TAG FOLDER`; returns the build
+    command and the guard's own folder with the Dockerfile (to delete after)."""
+    if len(args) != 3 or args[0] != "-t" or not DERIVED_TAG_RE.match(args[1]):
+        refuse(job, "build %r" % args)
+    tag, folder = args[1], args[2]
+    path = os.path.join(folder, "Dockerfile")
+    text = read_job_file(job, path, limit=20000)
+    if hashlib.md5(text.encode("utf-8")).hexdigest()[:12] != tag[len("metacheck_run_"):]:
+        refuse(job, "the tag %r is not the Dockerfile's" % tag)
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines = lines[:-1]
+    if len(lines) != 5:
+        refuse(job, "a Dockerfile of %d lines" % len(lines))
+    image = lines[0][len("FROM "):] if lines[0].startswith("FROM ") else None
+    m = APT_RUN_RE.match(lines[3])
+    debs = m.group(1).split(" ") if m else []
+    if (image not in IMAGES or lines[1] != "USER root" or lines[2] != "ENV DEBIAN_FRONTEND=noninteractive"
+            or not m or not (1 <= len(debs) <= MAX_DEBS) or not all(DEB_RE.match(d) for d in debs)
+            or lines[4] != "USER 1000:1000"):
+        refuse(job, "Dockerfile")
+    os.makedirs(BUILD_ROOT, exist_ok=True)
+    os.chmod(BUILD_ROOT, 0o700)
+    own = tempfile.mkdtemp(prefix=job + "-", dir=BUILD_ROOT)
+    with open(os.path.join(own, "Dockerfile"), "w") as fh:
+        fh.write("\n".join(["FROM " + IMAGES[image]] + lines[1:]) + "\n")
+    cmd = [DOCKER, "build", "--label", "%s=1" % DERIVED_LABEL, "--label", "metacheck-job=%s" % job,
+           "-t", tag, own]
+    return cmd, own
+
+
+def derived_image(tag):
+    """True when `tag` names an image the guard built (check_build())."""
+    if not DERIVED_TAG_RE.match(tag):
+        return False
+    out = subprocess.run([DOCKER, "image", "inspect", "--format",
+                          '{{index .Config.Labels "%s"}}' % DERIVED_LABEL, tag],
+                         capture_output=True, text=True, timeout=60)
+    return out.returncode == 0 and out.stdout.strip() == "1"
+
+
+def allowed_image(image):
+    """The image to run for one metacheck asks for, None when it is not
+    allowed: an allowed image (IMAGES) or one the guard built."""
+    if image in IMAGES:
+        return IMAGES[image]
+    if derived_image(image):
+        return image
+    return None
+
+
+def reap_images(running_jobs):
+    """Removes the images the guard built MAX_SANDBOX_HOURS after they were
+    built; `docker rmi` without -f leaves one a container still uses."""
+    ids = subprocess.run([DOCKER, "image", "ls", "-q", "--filter", "label=%s=1" % DERIVED_LABEL],
+                         capture_output=True, text=True, timeout=60).stdout.split()
+    removed = 0
+    for iid in sorted(set(ids)):
+        created = subprocess.run([DOCKER, "image", "inspect", "--format", "{{.Created}}", iid],
+                                 capture_output=True, text=True, timeout=60).stdout.strip()
+        try:
+            t = calendar.timegm(time.strptime(created[:19], "%Y-%m-%dT%H:%M:%S"))  # UTC
+        except ValueError:
+            continue
+        if time.time() - t > MAX_SANDBOX_HOURS * 3600:
+            tags = subprocess.run([DOCKER, "image", "inspect", "--format", "{{range .RepoTags}}{{.}} {{end}}", iid],
+                                  capture_output=True, text=True, timeout=60).stdout.split()
+            if subprocess.run([DOCKER, "rmi"] + (tags or [iid]), capture_output=True,
+                              timeout=120).returncode == 0:
+                removed += 1
+    return removed
 
 
 # ---- cleanup and reap -----------------------------------------------------------
@@ -695,8 +840,8 @@ def reap():
             if now - os.path.getmtime(job_dir(name)) > MAX_SANDBOX_HOURS * 3600:
                 remove_dir(name)
                 removed += 1
-    # the package folders and install scripts of finished jobs
-    for root in (LIB_ROOT, INSTALL_ROOT):
+    # the package folders, install scripts and Dockerfiles of finished jobs
+    for root in (LIB_ROOT, INSTALL_ROOT, BUILD_ROOT):
         if not os.path.isdir(root):
             continue
         for name in os.listdir(root):
@@ -706,8 +851,10 @@ def reap():
                 if os.path.isdir(path) and not os.path.islink(path):
                     shutil.rmtree(path, ignore_errors=True)
                     removed += 1
-    if stopped or removed:
-        log("reap: stopped %d containers, removed %d sandbox folders" % (len(stopped), removed))
+    images = reap_images(running_jobs)
+    if stopped or removed or images:
+        log("reap: stopped %d containers, removed %d sandbox folders and %d built images"
+            % (len(stopped), removed, images))
 
 
 # ---- main -------------------------------------------------------------------------
@@ -738,6 +885,27 @@ def main(argv):
                 refuse(job, "stop of a container of another job")
             log("stop job=%s %s" % (job, args[3]))
             os.execv(DOCKER, [DOCKER, "stop", "--time", args[2], args[3]])
+        if args and args[0] == "run" and is_probe(args[1:]):
+            cmd = check_probe(job, args[1:])
+            log("probe job=%s: %s" % (job, " ".join(cmd[1:])))
+            os.execv(DOCKER, cmd)
+        if args and args[0] == "build":
+            cmd, folder = check_build(job, args[1:])
+            log("build job=%s: %s" % (job, " ".join(cmd[1:])))
+            try:
+                return subprocess.run(cmd).returncode
+            finally:
+                shutil.rmtree(folder, ignore_errors=True)
+        if len(args) == 3 and args[:2] == ["image", "inspect"]:
+            if not DERIVED_TAG_RE.match(args[2]):
+                refuse(job, "image inspect %r" % args[2])
+            # an image of that name that the guard did not build is "not there"
+            return 0 if derived_image(args[2]) else 1
+        if len(args) == 3 and args[:2] == ["rmi", "-f"]:
+            if not derived_image(args[2]):
+                refuse(job, "rmi of %r, not an image the guard built" % args[2])
+            log("rmi job=%s %s" % (job, args[2]))
+            os.execv(DOCKER, [DOCKER, "rmi", "-f", args[2]])
         if args and args[0] == "run" and is_install(args[1:]):
             cmd, folder = check_install(job, args[1:])
             log("install job=%s: %s" % (job, " ".join(cmd[1:])))

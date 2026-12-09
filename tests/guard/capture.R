@@ -71,5 +71,19 @@ run_py2 <- data.frame(file_name = "old.py", script_path = file.path(root, "old.p
 invisible(suppressWarnings(suppressMessages(
   repro_run_scripts_py_docker(run_py2, "old.py", root, lib_dir = py2lib, image = img_py2, timeout = 20))))
 
+# An image with the system libraries of tesseract and gert (metacheck 0.5.2.23,
+# #799): the probe, Posit's list (with the internet), the build, an install and
+# a run in that image, and its removal. Last, so the calls above keep their
+# places in calls.jsonl (replay.py uses them).
+if (exists(".repro_docker_image_with_sysreqs")) {
+  tag <- suppressMessages(.repro_docker_image_with_sysreqs(img_r, c("tesseract", "gert"), timeout = 60))
+  if (identical(as.character(tag), img_r)) stop("no image with system libraries was asked for")
+  invisible(suppressWarnings(suppressMessages(
+    repro_install_deps_docker(deps[1, ], rlib, image = tag, timeout = 20))))
+  invisible(suppressWarnings(suppressMessages(
+    repro_run_scripts_docker(run_r[1, ], "a.R", root, lib_dir = rlib, image = tag, timeout = 20))))
+  .repro_docker_remove_image(tag)
+}
+
 jsonlite::write_json(list(tmp = normalizePath(tempdir())), "/out/paths.json", auto_unbox = TRUE)
 cat(length(readLines("/out/calls.jsonl")), "calls recorded\n")

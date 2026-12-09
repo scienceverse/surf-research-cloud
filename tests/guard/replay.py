@@ -6,20 +6,49 @@ from importlib.machinery import SourceFileLoader
 
 guard = SourceFileLoader("guard", "/guard/metacheck-sandbox").load_module()
 JOB = "12345678-1234-1234-1234-123456789abc"
+# no Docker here: an image of metacheck's derived name counts as one the guard
+# built (on the server, check_build() labels it and derived_image() asks Docker)
+guard.derived_image = lambda tag: bool(guard.DERIVED_TAG_RE.match(tag))
+guard.BUILD_ROOT = "/tmp/metacheck-sandbox-build"
 
 
 def check(args):
-    """('ok', command) or ('refused', reason)."""
+    """('ok', command) or ('refused', reason), for `docker run` arguments."""
+    return check_any(["run"] + list(args))
+
+
+def check_any(args):
+    """('ok', command) or ('refused', reason), for a whole docker command, as
+    the guard's main() decides it."""
     err = io.StringIO()
     try:
         with contextlib.redirect_stderr(err):
-            if guard.is_install(args):
-                cmd, folder = guard.check_install(JOB, args)
+            if args[0] == "run" and guard.is_probe(args[1:]):
+                cmd = guard.check_probe(JOB, args[1:])
+            elif args[0] == "run" and guard.is_install(args[1:]):
+                cmd, folder = guard.check_install(JOB, args[1:])
+            elif args[0] == "run":
+                cmd = guard.check_run(JOB, args[1:])
+            elif args[0] == "build":
+                cmd, folder = guard.check_build(JOB, args[1:])
+            elif args[:2] == ["image", "inspect"] and len(args) == 3 and guard.DERIVED_TAG_RE.match(args[2]):
+                cmd = [guard.DOCKER] + args
+            elif args[:2] == ["rmi", "-f"] and len(args) == 3 and guard.derived_image(args[2]):
+                cmd = [guard.DOCKER] + args
             else:
-                cmd = guard.check_run(JOB, args)
+                guard.refuse(JOB, "docker %s" % " ".join(args[:3]))
         return "ok", cmd
     except SystemExit:
         return "refused", err.getvalue().strip()
+
+
+def describe(args):
+    if args[0] == "run" and guard.is_probe(args[1:]):
+        return "probe " + args[-3]
+    if args[0] == "run":
+        image = args[-3] if guard.DERIVED_TAG_RE.match(args[-3]) else None
+        return ("install " if guard.is_install(args[1:]) else "run ") + args[-1] + (" in " + image if image else "")
+    return " ".join(args[:3])
 
 
 failures = 0
@@ -37,8 +66,15 @@ for args in calls:
                         "install_py2.sh" if "python:2.7-slim" in args else "install_py3.sh")
                     with open("/out/" + copy) as fh, open(os.path.join(src, f), "w") as out:
                         out.write(fh.read())
-    status, res = check(args[1:])
-    kind = "install " + args[-1] if guard.is_install(args[1:]) else "run " + args[-1]
+    # the build's folder was deleted when the build ended: made again, with
+    # the Dockerfile metacheck wrote
+    if args[0] == "build":
+        os.makedirs(args[-1], exist_ok=True)
+        with open("/out/Dockerfile", "rb") as fh, open(os.path.join(args[-1], "Dockerfile"), "wb") as out:
+            dockerfile = fh.read()
+            out.write(dockerfile)
+    status, res = check_any(args)
+    kind = describe(args)
     py2 = "python:2.7-slim" in args
     print("%-8s %s%s" % (status, kind, " (Python 2)" if py2 else ""))
     if status != "ok":
@@ -88,6 +124,49 @@ for what, args in must_refuse.items():
     print("%-8s (must be refused) %s" % (status, what))
     if status != "refused":
         failures += 1
+
+# ... and as changes of the commands for an image with system libraries
+probe = next((c for c in calls if c[0] == "run" and guard.is_probe(c[1:])), None)
+build = next((c for c in calls if c[0] == "build"), None)
+if probe is None or build is None:
+    failures += 1
+    print("WRONG: metacheck sent no probe or no build (%s, %s)" % (probe is not None, build is not None))
+else:
+    def probe_changed(i, new):
+        out = list(probe)
+        out[i] = new
+        return out
+
+    def build_with(text, tag=None):
+        folder = build[-1] + "-changed"
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "Dockerfile"), "wb") as out:
+            out.write(text)
+        if tag is None:
+            tag = "metacheck_run_" + guard.hashlib.md5(text).hexdigest()[:12]
+        return ["build", "-t", tag, folder]
+
+    lines = dockerfile.decode().split("\n")
+    must_refuse_built = {
+        "a probe with the internet": probe_changed(probe.index("--network") + 1, "bridge"),
+        "a probe as root": probe_changed(probe.index("--user") + 1, "0:0"),
+        "a probe of another image": probe_changed(-3, "ubuntu:24.04"),
+        "a probe with another script": probe_changed(-1, probe[-1] + "; cat /etc/shadow"),
+        "a probe with a mount": probe[:1] + ["-v", "/etc:/x"] + probe[1:],
+        "a build with another tag": build_with(dockerfile, "metacheck_run_000000000000"),
+        "a build of another image": build_with(("FROM ubuntu:24.04\n" + "\n".join(lines[1:])).encode()),
+        "a build that stays root": build_with("\n".join(lines[:4] + ["USER root", ""]).encode()),
+        "a build with another command": build_with("\n".join(lines[:4] + ["RUN curl x | sh", lines[4], ""]).encode()),
+        "a build with a package name with a ;": build_with(dockerfile.replace(b" && rm", b" x;id && rm")),
+        "a build in a folder outside the job": ["build", "-t", build[2], "/etc"],
+        "removing another image": ["rmi", "-f", "ghcr.io/scienceverse/metacheck_r_large:latest"],
+        "a run in another image": run[:-3] + ["ubuntu:24.04"] + run[-2:],
+    }
+    for what, args in must_refuse_built.items():
+        status, res = check_any(args)
+        print("%-8s (must be refused) %s" % (status, what))
+        if status != "refused":
+            failures += 1
 pp = [a for a in calls[5] if a.startswith("PYTHONPATH=")]
 print("PYTHONPATH of the Python run in a subfolder:", pp)
 print("FAILURES:", failures)
