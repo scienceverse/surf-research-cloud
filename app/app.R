@@ -182,6 +182,10 @@ explain_error <- function(msg) {
   }
   # the worker's own message for a PDF without text (.pdf_no_text()) already says what to do
   if (grepl("the pdf has no text layer", m)) return(msg)
+  # the worker's message for a Word or XML file metacheck could not read
+  # (.read_paper()) gives metacheck's own reason, which may hold numbers
+  # such as "[76]" that the rules below would take for a server's error code
+  if (grepl("metacheck could not read", m, fixed = TRUE)) return(msg)
   if (grepl("internal server error|500|bad request|400|unprocessable", m)) {
     return(paste0("Your PDF could not be converted. It may be scanned (image-only, ",
       "with no selectable text), password-protected, corrupted, or not a real ",

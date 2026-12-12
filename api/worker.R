@@ -341,9 +341,24 @@ CODE_REPORT_MINUTES <- 10
 .read_paper <- function(input, job_dir, input_kind, name, crossref) {
   what <- if (identical(input_kind, "docx")) "the Word file" else "the XML file"
   .set_status(job_dir, step = paste("reading", what, "with metacheck"))
-  paper <- tryCatch(metacheck::read(input), error = function(e) {
-    stop("metacheck could not read ", what, " (", conditionMessage(e), ").", call. = FALSE)
-  })
+  # read() does not stop on a file it cannot read: it warns ("Could not read
+  # input.docx: <reason>") and returns an empty list of papers, which then
+  # failed later at paper_write() with a message about the paper's format;
+  # the reason is kept from the warning and given here
+  reasons <- character(0)
+  paper <- withCallingHandlers(
+    tryCatch(metacheck::read(input), error = function(e) {
+      stop("metacheck could not read ", what, " (", conditionMessage(e), ").", call. = FALSE)
+    }),
+    warning = function(w) {
+      m <- conditionMessage(w)
+      if (startsWith(m, "Could not read ")) reasons <<- c(reasons, sub("^Could not read [^:]*: ", "", m))
+    })
+  if (!inherits(paper, "scivrs_paper")) {
+    stop("metacheck could not read ", what, " (",
+         if (length(reasons)) paste(reasons, collapse = "; ") else "no paper was found in it",
+         ").", call. = FALSE)
+  }
   # the upload is saved as input.docx or input.xml; the paper is named after
   # the uploaded file, as bibr names it (job$name is its name without extension)
   if (nzchar(name %||% "")) {
