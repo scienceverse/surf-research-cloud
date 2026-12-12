@@ -270,6 +270,14 @@ CODE_REPORT_MINUTES <- 10
   if (length(json) == 1 && !is.na(json) && file.exists(json)) {
     return(list(json = json, converter = if (from_word) "word+grobid" else "grobid"))
   }
+  # A PDF without a text layer cannot be converted by any GROBID: say so, rather
+  # than pass on GROBID's "Internal Server Error"
+  if (!from_word && .pdf_no_text(input)) {
+    stop("The PDF has no text layer: no page holds text that can be selected, as in a ",
+         "scan saved as images, or a PDF printed with its text as shapes. GROBID cannot ",
+         "read it. Send a PDF with selectable text, or run text recognition (OCR) on it first.",
+         call. = FALSE)
+  }
   # The backup when an external GROBID fails (METACHECK_CONVERT_BACKUP=surf,
   # set by the metacheck Docker installation): metacheck's server on SURF
   # Research Cloud, through metacheck's own convert_bibr(). Not when the
@@ -287,6 +295,18 @@ CODE_REPORT_MINUTES <- 10
     }
   }
   grobid_failed(grobid_error %||% "")
+}
+
+# Whether a PDF has no text layer: pdftools finds no letter on any page, as in a
+# scan saved as images, or a PDF printed with its text drawn as shapes
+# ("Microsoft: Print To PDF"). GROBID answers such a PDF with "Internal Server
+# Error" (PsyArXiv 4nt6p_v2 and EdArXiv 3wzuq_v1, 2026-12-12: no letter on 31 and
+# 22 pages; ordinary preprints have thousands). Asked only after GROBID failed.
+# FALSE when pdftools is not installed or cannot read the file.
+.pdf_no_text <- function(path) {
+  if (!requireNamespace("pdftools", quietly = TRUE)) return(FALSE)
+  txt <- tryCatch(pdftools::pdf_text(path), error = function(e) NULL)
+  length(txt) > 0 && !any(grepl("[[:alpha:]]", txt))
 }
 
 # A Word file as a PDF, made by LibreOffice on this server (Gotenberg's

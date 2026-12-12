@@ -180,6 +180,8 @@ explain_error <- function(msg) {
       "Please try again in a few minutes, or switch the conversion server in ",
       "the Options tab."))
   }
+  # the worker's own message for a PDF without text (.pdf_no_text()) already says what to do
+  if (grepl("the pdf has no text layer", m)) return(msg)
   if (grepl("internal server error|500|bad request|400|unprocessable", m)) {
     return(paste0("Your PDF could not be converted. It may be scanned (image-only, ",
       "with no selectable text), password-protected, corrupted, or not a real ",
