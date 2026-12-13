@@ -10,6 +10,7 @@
 #   status.json   written here: status, step, timestamps, error
 #   result.html / result.json   the result (deleted later by api.R)
 #   files.zip     for a check with keep_files: the downloaded and run files (deleted with the result)
+#   rocrate.zip   for a check with rocrate: the RO-Crate of the paper's files (deleted with the result)
 #
 # Uses metacheck's API helper code (metacheck-plumber/utils) and the app's
 # bibr client, like the rest of the interface. A folder check (repocheck) uses
@@ -602,9 +603,29 @@ do_repocheck <- function(job_dir, job) {
 # `keep_files`: also keep the files the modules downloaded and the folders the
 # code ran in, as files.zip (.zip_job_files()); the sandbox folder they are in
 # is deleted when the job ends (api.R, .sandbox_cleanup()).
-.run_paper_code <- function(paper, modules, job_dir, keep_files = FALSE) {
+#
+# codebook_check, when it is asked for, runs in the chain after data_check and
+# code_check, whose results it uses. (Before, it ran ahead of them with the
+# other modules and so ran data_check itself: the data were read twice.)
+#
+# scale_check (metacheck 0.6.0.1 and later), when it is asked for, runs after
+# codebook_check and reports the scales codebook_check found: codebook_check
+# then runs with extract_scales, and leaves the scales out of its own report
+# (scale_report = FALSE).
+#
+# `rocrate`: also describe the paper's files in an RO-Crate, from the results
+# of the chain (.write_rocrate()). The crate holds the scales in the data, so
+# codebook_check then runs with extract_scales (and scale_report = FALSE, so
+# its report stays as it is), also when it was not asked for; its result is
+# then left out of the job's results. `name` is the crate's name.
+.run_paper_code <- function(paper, modules, job_dir, keep_files = FALSE, rocrate = FALSE, name = NULL) {
   rc <- .repocheck_env()
-  chain <- c("repo_check", "code_check", "data_check", "reproducibility_check")
+  codebook_asked <- "codebook_check" %in% modules
+  scales_asked <- "scale_check" %in% modules
+  with_scales <- scales_asked || isTRUE(rocrate)
+  chain <- c("repo_check", "code_check", "data_check",
+             if (codebook_asked || with_scales) "codebook_check",
+             if (scales_asked) "scale_check", "reproducibility_check")
   modules <- c(setdiff(modules, chain), chain)
   fetch <- rc$download_args
   args <- list(
@@ -613,6 +634,12 @@ do_repocheck <- function(job_dir, job) {
       execute = TRUE, sandbox = .code_sandbox(), install_missing = TRUE,
       docker_use_declared_version = FALSE, timeout = 300, local_only = FALSE,
       keep_sandbox = isTRUE(keep_files)), fetch))
+  if (with_scales) {
+    args$codebook_check <- list(extract_scales = TRUE)
+    # (an older metacheck's codebook_check reports the scales itself)
+    if ("scale_report" %in% names(metacheck::module_info("codebook_check")$arg_defaults))
+      args$codebook_check$scale_report <- FALSE
+  }
   if (isTRUE(keep_files)) on.exit(.zip_job_files(job_dir), add = TRUE)
   deadline <- .code_deadline(job_dir)
   if (!is.null(deadline)) args$reproducibility_check$total_timeout <- deadline
@@ -628,7 +655,60 @@ do_repocheck <- function(job_dir, job) {
   labels["reproducibility_check"] <- "Running the code of the paper's repository in the sandbox"
   rc$use_shiny_progress()
   rc$shiny_progress_modules(stats::setNames(labels, modules), from = 0.1, to = 0.9)
-  metacheck::report_module_run(paper, modules, args)
+  full <- metacheck::report_module_run(paper, modules, args)
+  # before the files are moved into files.zip (.zip_job_files(), on exit)
+  if (isTRUE(rocrate)) .write_rocrate(full, paper, job_dir, name)
+  if (with_scales && !codebook_asked) full[["codebook_check"]] <- NULL
+  full
+}
+
+# rocrate.zip for a check with `rocrate` (.run_paper_code()): the RO-Crate that
+# describes the files of the paper's repositories (ro-crate-metadata.json:
+# every file with its size and hash, the variables of the data files, the
+# scales, the licence, the paper), each scale in the OpenScales format
+# (openscales/<code>/<code>.osd), and parts.rds, the parts the crate was
+# written from, with which metacheck writes it again later without the files
+# (metacheck::repo_file_metadata(parts = , checks = FALSE)). Written from the
+# results of the checks that have just run (`full`), so nothing is read or
+# checked a second time; the files' hashes are taken from metacheck's session
+# folder of downloads, which is why this comes before .zip_job_files(). The
+# result goes in status.json as `rocrate`: "kept" (with its size, and the
+# numbers of files and scales described), "none" (the paper links to no files)
+# or "failed". Never stops the job: the report does not depend on it.
+ROCRATE_ZIP_SECONDS <- 60
+.write_rocrate <- function(full, paper, job_dir, name = NULL) {
+  out <- file.path(job_dir, "rocrate.zip")
+  stage <- file.path(tempdir(), "rocrate")
+  on.exit(unlink(stage, recursive = TRUE), add = TRUE)
+  info <- tryCatch({
+    .set_status(job_dir, step = "describing the files in an RO-Crate")
+    listed <- full[["repo_check"]]$table
+    if (!"results" %in% names(formals(metacheck::repo_file_metadata))) {
+      list(status = "failed", error = "the installed metacheck cannot write an RO-Crate from results (needs 0.6.0.1 or later)")
+    } else if (!is.data.frame(listed) || !nrow(listed)) {
+      list(status = "none")
+    } else {
+      session <- getOption("metacheck.repo_cache.session_dir", file.path(tempdir(), "metacheck-repo-files"))
+      dir.create(session, recursive = TRUE, showWarnings = FALSE)
+      metacheck::repo_file_metadata(session, stage, paper = paper, results = full,
+                                    name = if (nzchar(name %||% "")) name,
+                                    parts = file.path(stage, "parts.rds"), quiet = TRUE)
+      z <- processx::run("zip", c("-r", "-q", out, "."), wd = stage, error_on_status = FALSE,
+                         timeout = ROCRATE_ZIP_SECONDS)
+      if (z$status != 0 || !file.exists(out)) {
+        unlink(out)
+        list(status = "failed", error = trimws(paste(z$stderr, z$stdout)))
+      } else {
+        list(status = "kept", size = file.size(out), files = nrow(listed),
+             scales = length(full[["codebook_check"]]$scales_osd))
+      }
+    }
+  }, error = function(e) {
+    unlink(out)
+    list(status = "failed", error = conditionMessage(e))
+  })
+  .set_status(job_dir, rocrate = info)
+  invisible(info)
 }
 
 # The files.zip of an earlier check (api.R: the upload field `downloaded`,
@@ -1043,7 +1123,8 @@ do_job <- function(job_dir, keys = list()) {
     modules <- unlist(job$modules)
     full <- list()
     if (isTRUE(job$run_code)) {
-      full <- .run_paper_code(paper, modules, job_dir, keep_files = isTRUE(job$keep_files))
+      full <- .run_paper_code(paper, modules, job_dir, keep_files = isTRUE(job$keep_files),
+                              rocrate = isTRUE(job$rocrate), name = job$rocrate_name %||% job$name)
       modules <- character(0)          # all ran in the chain above
     }
     if (length(modules)) {

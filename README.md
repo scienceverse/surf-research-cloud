@@ -706,6 +706,7 @@ folder. It follows the same switch as the app: open to anyone while
 | `GET /api/jobs/<id>` | | `status` (`queued`, `running`, `done`, `failed`), `step` (such as "running module 3 of 7: stat_check"), `position` in the queue, for a folder check `progress` (0 to 1), `error`; fields without a value are left out |
 | `GET /api/jobs/<id>/result` | | the result once `done`; HTTP 409 before that, 422 with `error` if the job failed |
 | `GET /api/jobs/<id>/files` | | for a job with `keep_files=true`: the .zip of the kept files (see below); HTTP 404 when there is none |
+| `GET /api/jobs/<id>/rocrate` | | for a job with `rocrate=true`: the .zip of the RO-Crate (see below); HTTP 404 when there is none |
 | `POST /api/report` | a paper or bibr JSON; optional `modules` | the HTML report (self-contained) |
 | `POST /api/check` | a paper or bibr JSON; optional `modules`, `report=true` | module results as JSON (and `report_html`) |
 | `POST /api/convert` | a paper (PDF, Word or XML) | bibr's JSON (export schema 12.x) |
@@ -778,6 +779,26 @@ the code made (`run/<n>/...`, without the packages installed for the run), as on
 `files`: `kept` (with `size`), `none`, `too large` (over 1 GB) or `failed`, and
 `files_url` when kept. Links the code made are stored as links, not followed.
 The PsyArXiv and medRxiv report sites use it to store these files on pCloud.
+
+`rocrate=true` (13 December 2026; `report` and `check` with `run_code=true`): the
+job also describes the files of the paper's repositories in an RO-Crate, written
+by metacheck (`repo_file_metadata()`, metacheck 0.6.0.1 or later) from the results
+of the checks that have just run, so no file is read a second time. The .zip at
+`GET /api/jobs/<id>/rocrate` holds `ro-crate-metadata.json` (every file with its
+size and hash, the variables of the data files, the scales, the licence and the
+paper), each scale in the OpenScales format (`openscales/<code>/<code>.osd`) and
+`parts.rds`, the parts the crate was written from: with it, metacheck writes the
+crate again later without the files. The crate holds the scales, so
+`codebook_check` then runs with `extract_scales`; its own report stays as it is,
+and the scales are reported by the module `scale_check` when a job asks for it
+(it shows a result only when the data hold columns that could be a scale). Its status then has `rocrate`: `kept` (with `size` and the numbers of
+`files` and `scales` described), `none` (the paper links to no files) or `failed`
+(with the `error`), and `rocrate_url` when kept. It never stops a job.
+`rocrate_name` gives the crate's name (such as the preprint's id; without it, the
+name of the uploaded file).
+`codebook_check` now runs after `data_check` and `code_check` in a check with
+`run_code` (before, it ran ahead of them and read the data files itself, so they
+were read twice).
 
 A second file in the form field `downloaded` (17 November 2026; `report` and
 `check`): the `files.zip` of an earlier check with `keep_files`. Before the

@@ -103,6 +103,9 @@ ALLOWED_MODULES <- c(
   "ref_pubpeer", "ref_retraction", "ref_replication",
   "stat_check", "stat_p_exact", "stat_p_nonsig", "stat_effect_size",
   "repo_check", "code_check", "data_check", "codebook_check",
+  # the scales in the shared data, when the installed metacheck has the
+  # module (0.6.0.1 and later); it runs after codebook_check (worker.R)
+  if ("scale_check" %in% metacheck::module_list()$name) "scale_check",
   "ethics_check"
 )
 # Default: the modules that need no other online service, so a report is quick.
@@ -725,6 +728,14 @@ later::later(.scheduler, 1)
                             # folders the code ran in, as files.zip (worker.R,
                             # .zip_job_files()), served by GET /jobs/<id>/files
                             keep_files = .parse_flag(up$fields$keep_files),
+                            # with run_code: describe the files of the paper's
+                            # repositories in an RO-Crate, as rocrate.zip (worker.R,
+                            # .write_rocrate()), served by GET /jobs/<id>/rocrate
+                            rocrate = .parse_flag(up$fields$rocrate),
+                            # the crate's name (letters, digits, ".", "_" and "-", at most
+                            # 100); without it, the name of the uploaded file
+                            rocrate_name = if (grepl("^[A-Za-z0-9._-]{1,100}$", up$fields$rocrate_name %||% ""))
+                              up$fields$rocrate_name,
                             # files.zip of an earlier check, saved as input.downloaded.zip (removed
                             # with the other input files when the job ends or fails)
                             downloaded = !is.null(up$downloaded)),
@@ -780,7 +791,11 @@ later::later(.scheduler, 1)
     files = st$files,
     status_url = paste0(base, "/jobs/", id),
     result_url = paste0(base, "/jobs/", id, "/result"),
-    files_url = if (identical(st$files$status, "kept")) paste0(base, "/jobs/", id, "/files")
+    files_url = if (identical(st$files$status, "kept")) paste0(base, "/jobs/", id, "/files"),
+    # a job with rocrate: "kept" (with its size and the numbers of files and
+    # scales described), "none" or "failed"
+    rocrate = st$rocrate,
+    rocrate_url = if (identical(st$rocrate$status, "kept")) paste0(base, "/jobs/", id, "/rocrate")
   ))
 }
 
@@ -948,6 +963,8 @@ function() {
 #* @param report_type "checklist" for the checklist report (every check sorted by its result: to fix, to improve, ...) instead of the full (paper) or brief (repository) report
 #* @param crossref "true" to let bibr complete the references through Crossref, which sends the paper's reference list to Crossref (optional, default false)
 #* @param keep_files report and check with run_code: "true" to keep the files the checks downloaded from the paper's repositories and the folders the code ran in (with the files it made), as a .zip at GET /jobs/<id>/files (at most 1 GB; kept one hour, like the result)
+#* @param rocrate report and check with run_code: "true" to describe the files of the paper's repositories in an RO-Crate (with the variables of the data files and the scales in them), as a .zip at GET /jobs/<id>/rocrate (default false)
+#* @param rocrate_name with rocrate: the name the RO-Crate gives the set of files, such as the preprint's id (letters, digits, ".", "_" and "-"; default: the name of the uploaded file)
 #* @param downloaded:file report and check: the files.zip of an earlier check with keep_files (optional); the files in its downloaded/ folder are used instead of fetching them from the repositories again, and files not in it are fetched as usual. The whole request is at most 500 MB
 #* @param run_code repocheck: "false" to skip running the repository's R and Python code in the sandbox (default true where the server offers it; see GET /health); with an installed module, "true" to have the module run the code in the sandbox (default false). report and check: "true" to also fetch the repository the paper links to, run its code in the sandbox and compare the results with the paper (default false)
 #* @param key_github your own GitHub key (optional), used for this job only instead of the server's key; see key_problems in GET /health
@@ -992,6 +1009,23 @@ function(id, res) {
   if (!.valid_id(id) || !identical(.read_status(id)$status, "done") || !file.exists(f)) {
     res$status <- 404
     res$body <- jsonlite::toJSON(list(error = "This job has no kept files (or it is not finished, or older than one hour)."),
+                                 auto_unbox = TRUE)
+    return(res)
+  }
+  res$status <- 200
+  res$setHeader("Content-Type", "application/zip")
+  res$body <- readBin(f, "raw", file.size(f))
+  res
+}
+
+#* The RO-Crate a finished job with rocrate wrote (a .zip): ro-crate-metadata.json, which describes the files of the paper's repositories, each scale in the OpenScales format (openscales/), and parts.rds, from which metacheck writes the crate again
+#* @get /jobs/<id>/rocrate
+function(id, res) {
+  res$setHeader("Content-Type", "application/json")
+  f <- if (.valid_id(id)) file.path(.job_dir(id), "rocrate.zip") else ""
+  if (!.valid_id(id) || !identical(.read_status(id)$status, "done") || !file.exists(f)) {
+    res$status <- 404
+    res$body <- jsonlite::toJSON(list(error = "This job has no RO-Crate (or it is not finished, or older than one hour)."),
                                  auto_unbox = TRUE)
     return(res)
   }
