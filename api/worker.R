@@ -695,11 +695,13 @@ ROCRATE_ZIP_SECONDS <- 60
       crate <- metacheck::repo_file_metadata(session, stage, paper = paper, results = full,
                                              name = if (nzchar(name %||% "")) name,
                                              parts = file.path(stage, "parts.rds"), quiet = TRUE)
-      # the files the crate describes (the scales' .osd files are files of
-      # the crate itself, not of the repositories)
+      # the downloaded files the crate describes: not the scales' .osd files,
+      # which are files of the crate itself, nor the files the repositories
+      # list that were not downloaded (described from the list alone)
       graph <- jsonlite::read_json(crate)[["@graph"]]
       described <- sum(vapply(graph, function(e) "File" %in% unlist(e[["@type"]]) &&
-                                !startsWith(as.character(e[["@id"]] %||% ""), "openscales/"), logical(1)))
+                                !startsWith(as.character(e[["@id"]] %||% ""), "openscales/") &&
+                                !isFALSE(e[["metacheck:downloaded"]]), logical(1)))
       z <- processx::run("zip", c("-r", "-q", out, "."), wd = stage, error_on_status = FALSE,
                          timeout = ROCRATE_ZIP_SECONDS)
       if (z$status != 0 || !file.exists(out)) {
