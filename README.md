@@ -791,9 +791,11 @@ paper), each scale in the OpenScales format (`openscales/<code>/<code>.osd`) and
 crate again later without the files. The crate holds the scales, so
 `codebook_check` then runs with `extract_scales`; its own report stays as it is,
 and the scales are reported by the module `scale_check` when a job asks for it
-(it shows a result only when the data hold columns that could be a scale). Its status then has `rocrate`: `kept` (with `size` and the numbers of
-`files` and `scales` described), `none` (the paper links to no files) or `failed`
-(with the `error`), and `rocrate_url` when kept. It never stops a job.
+(it shows a result only when the data hold columns that could be a scale). Its status then
+has `rocrate`: `kept` (with `size`, the numbers of `files` and `scales` the crate
+describes, and `files_listed`, the number of files the repositories list), `none`
+(the paper links to no files; or, with a `reason`, the job did not run with
+`run_code=true`) or `failed` (with the `error`), and `rocrate_url` when kept. It never stops a job.
 `rocrate_name` gives the crate's name (such as the preprint's id; without it, the
 name of the uploaded file).
 `codebook_check` now runs after `data_check` and `code_check` in a check with

@@ -672,9 +672,11 @@ do_repocheck <- function(job_dir, job) {
 # results of the checks that have just run (`full`), so nothing is read or
 # checked a second time; the files' hashes are taken from metacheck's session
 # folder of downloads, which is why this comes before .zip_job_files(). The
-# result goes in status.json as `rocrate`: "kept" (with its size, and the
-# numbers of files and scales described), "none" (the paper links to no files)
-# or "failed". Never stops the job: the report does not depend on it.
+# result goes in status.json as `rocrate`: "kept" (with its size, the numbers
+# of files and scales the crate describes, and `files_listed`, the number of
+# files the repositories list), "none" (the paper links to no files; or, set
+# by do_job(), the job did not run with run_code, with the `reason`) or
+# "failed". Never stops the job: the report does not depend on it.
 ROCRATE_ZIP_SECONDS <- 60
 .write_rocrate <- function(full, paper, job_dir, name = NULL) {
   out <- file.path(job_dir, "rocrate.zip")
@@ -690,16 +692,21 @@ ROCRATE_ZIP_SECONDS <- 60
     } else {
       session <- getOption("metacheck.repo_cache.session_dir", file.path(tempdir(), "metacheck-repo-files"))
       dir.create(session, recursive = TRUE, showWarnings = FALSE)
-      metacheck::repo_file_metadata(session, stage, paper = paper, results = full,
-                                    name = if (nzchar(name %||% "")) name,
-                                    parts = file.path(stage, "parts.rds"), quiet = TRUE)
+      crate <- metacheck::repo_file_metadata(session, stage, paper = paper, results = full,
+                                             name = if (nzchar(name %||% "")) name,
+                                             parts = file.path(stage, "parts.rds"), quiet = TRUE)
+      # the files the crate describes (the scales' .osd files are files of
+      # the crate itself, not of the repositories)
+      graph <- jsonlite::read_json(crate)[["@graph"]]
+      described <- sum(vapply(graph, function(e) "File" %in% unlist(e[["@type"]]) &&
+                                !startsWith(as.character(e[["@id"]] %||% ""), "openscales/"), logical(1)))
       z <- processx::run("zip", c("-r", "-q", out, "."), wd = stage, error_on_status = FALSE,
                          timeout = ROCRATE_ZIP_SECONDS)
       if (z$status != 0 || !file.exists(out)) {
         unlink(out)
         list(status = "failed", error = trimws(paste(z$stderr, z$stdout)))
       } else {
-        list(status = "kept", size = file.size(out), files = nrow(listed),
+        list(status = "kept", size = file.size(out), files = described, files_listed = nrow(listed),
              scales = length(full[["codebook_check"]]$scales_osd))
       }
     }
@@ -1122,6 +1129,10 @@ do_job <- function(job_dir, keys = list()) {
     downloaded <- .use_downloaded(job_dir)
     modules <- unlist(job$modules)
     full <- list()
+    # the RO-Crate is written from the chain of checks that run_code runs
+    if (isTRUE(job$rocrate) && !isTRUE(job$run_code)) {
+      .set_status(job_dir, rocrate = list(status = "none", reason = "an RO-Crate is written only with run_code=true"))
+    }
     if (isTRUE(job$run_code)) {
       full <- .run_paper_code(paper, modules, job_dir, keep_files = isTRUE(job$keep_files),
                               rocrate = isTRUE(job$rocrate), name = job$rocrate_name %||% job$name)

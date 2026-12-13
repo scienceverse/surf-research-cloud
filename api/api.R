@@ -105,7 +105,9 @@ ALLOWED_MODULES <- c(
   "repo_check", "code_check", "data_check", "codebook_check",
   # the scales in the shared data, when the installed metacheck has the
   # module (0.6.0.1 and later); it runs after codebook_check (worker.R)
-  if ("scale_check" %in% metacheck::module_list()$name) "scale_check",
+  # (asked without stopping the start of the interface when metacheck's list
+  # of modules cannot be read)
+  if (isTRUE(tryCatch("scale_check" %in% metacheck::module_list()$name, error = function(e) FALSE))) "scale_check",
   "ethics_check"
 )
 # Default: the modules that need no other online service, so a report is quick.
