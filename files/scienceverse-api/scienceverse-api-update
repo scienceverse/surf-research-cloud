@@ -1,0 +1,81 @@
+#!/bin/bash
+# Managed by the metacheck SURF Research Cloud component (scienceverse/surf-research-cloud).
+# Puts the newest Scienceverse Database (one SQLite file, made each night by
+# scienceverse/scienceverse-database's site build and put on its release
+# api-database) in place for the search API, and restarts the API.
+#
+# Downloads only when the release's checksum differs from the one in place.
+# The new file is used only when its checksum matches, SQLite finds nothing
+# wrong in it (quick_check), and its schema_version is the one this server's
+# queries were written for (SCIENCEVERSE_API_SCHEMA); otherwise the file in
+# place stays and the command fails, so the timer's log shows why.
+#
+# Settings (environment, from scienceverse-api-update.service):
+#   SCIENCEVERSE_API_DIR     folder of the database (default /var/lib/scienceverse-api)
+#   SCIENCEVERSE_API_URL     the release's address
+#   SCIENCEVERSE_API_SCHEMA  the schema_version expected
+#   SCIENCEVERSE_API_USER    the user Datasette runs as (reads the file)
+# --force downloads even when the checksum is the same.
+set -euo pipefail
+
+dir="${SCIENCEVERSE_API_DIR:-/var/lib/scienceverse-api}"
+url="${SCIENCEVERSE_API_URL:-https://github.com/scienceverse/scienceverse-database/releases/download/api-database}"
+schema="${SCIENCEVERSE_API_SCHEMA:-1}"
+user="${SCIENCEVERSE_API_USER:-scienceverse-api}"
+db="$dir/scienceverse.sqlite"
+new="$dir/new"
+force=0
+[ "${1:-}" = "--force" ] && force=1
+
+say() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*"; }
+
+mkdir -p "$new"
+rm -f "$new"/*
+curl -fsSL --retry 3 --max-time 120 -o "$new/scienceverse.sqlite.gz.sha256" "$url/scienceverse.sqlite.gz.sha256"
+if [ "$force" = 0 ] && [ -f "$db" ] && [ -f "$dir/scienceverse.sqlite.gz.sha256" ] &&
+   cmp -s "$new/scienceverse.sqlite.gz.sha256" "$dir/scienceverse.sqlite.gz.sha256"; then
+  say "The database in place is the newest."
+  rm -f "$new"/*
+  exit 0
+fi
+
+# Room for the packed file and the unpacked file next to the one in place.
+size=$(curl -fsSIL --max-time 120 "$url/scienceverse.sqlite.gz" | awk 'tolower($1) == "content-length:" { n = $2 } END { print n + 0 }' | tr -d '\r')
+free=$(df --output=avail -B1 "$dir" | tail -1)
+if [ "${size:-0}" -gt 0 ] && [ "$free" -lt $(( size * 7 )) ]; then
+  say "Not enough free disk space: $free bytes free, about $(( size * 7 )) needed."
+  exit 1
+fi
+
+say "Downloading the new database ($size bytes)."
+curl -fsSL --retry 3 --max-time 3600 -o "$new/scienceverse.sqlite.gz" "$url/scienceverse.sqlite.gz"
+(cd "$new" && sha256sum --quiet -c scienceverse.sqlite.gz.sha256) || {
+  say "The download does not match its checksum (the release may be being replaced); the database in place stays."
+  rm -f "$new"/*
+  exit 1
+}
+gunzip "$new/scienceverse.sqlite.gz"
+
+python3 -I - "$new/scienceverse.sqlite" "$schema" <<'PY'
+import sqlite3, sys
+path, schema = sys.argv[1], sys.argv[2]
+con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+check = con.execute("pragma quick_check").fetchone()[0]
+if check != "ok":
+    sys.exit(f"SQLite finds the new database damaged: {check}")
+meta = dict(con.execute("select key, value from meta"))
+if meta.get("schema_version") != schema:
+    sys.exit(f"The new database has schema_version {meta.get('schema_version')}, this server expects {schema}.")
+n = con.execute("select count(*) from studies").fetchone()[0]
+if n == 0:
+    sys.exit("The new database has no studies.")
+print(f"New database: built {meta.get('built')}, {n} studies.")
+PY
+
+chown "$user:$user" "$new/scienceverse.sqlite"
+chmod 0644 "$new/scienceverse.sqlite"
+mv -f "$new/scienceverse.sqlite" "$db"
+mv -f "$new/scienceverse.sqlite.gz.sha256" "$dir/scienceverse.sqlite.gz.sha256"
+rm -f "$new"/*
+systemctl restart scienceverse-api
+say "The new database is in place and the search API restarted."

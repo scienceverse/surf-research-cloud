@@ -1,0 +1,233 @@
+---
+# The Scienceverse Database search API (metacheck_scienceverse_api = true):
+# Datasette serving the database as one read-only SQLite file, at
+# /scienceverse-api/ on the workspace URL, open to anyone (the database is
+# public: scienceverse/scienceverse-database). Programs get JSON by adding
+# .json to an address; read-only SQL is allowed, each query stopped after
+# scienceverse_api_sql_time_ms.
+#
+# The file comes from the release api-database of
+# scienceverse/scienceverse-database, made each night by its site build. The
+# timer scienceverse-api-update looks every two hours and puts a new file in
+# place when the release has one (files/scienceverse-api/scienceverse-api-update).
+#
+# Expects: nginx_locations (registered in metacheck.yml).
+
+- name: Create the search API's user
+  ansible.builtin.user:
+    name: scienceverse-api
+    system: true
+    shell: /usr/sbin/nologin
+    home: "{{ scienceverse_api_data_dir }}"
+    create_home: false
+
+- name: Create the search API's folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.owner }}"
+    mode: "0755"
+  loop:
+    - { path: "{{ scienceverse_api_dir }}", owner: root }
+    - { path: "{{ scienceverse_api_data_dir }}", owner: scienceverse-api }
+
+- name: Install Datasette in its own Python environment
+  ansible.builtin.pip:
+    name: "datasette=={{ scienceverse_api_datasette }}"
+    virtualenv: "{{ scienceverse_api_dir }}/venv"
+    virtualenv_command: /usr/bin/python3 -m venv
+  register: scienceverse_api_pip
+
+- name: Install the search API's metadata (titles and search queries)
+  ansible.builtin.copy:
+    src: files/scienceverse-api/metadata.yml
+    dest: "{{ scienceverse_api_dir }}/metadata.yml"
+    owner: root
+    group: root
+    mode: "0644"
+  register: scienceverse_api_metadata
+
+- name: Install the database update command
+  ansible.builtin.copy:
+    src: files/scienceverse-api/scienceverse-api-update
+    dest: /usr/local/sbin/scienceverse-api-update
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the search API's services and timer
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item.name }}"
+    owner: root
+    group: root
+    mode: "0644"
+    content: "{{ item.content }}"
+  loop:
+    - name: scienceverse-api.service
+      content: |
+        # Managed by the metacheck SURF Research Cloud component.
+        [Unit]
+        Description=Scienceverse Database search API (Datasette, 127.0.0.1:{{ scienceverse_api_port }})
+        After=network-online.target
+        ConditionPathExists={{ scienceverse_api_data_dir }}/scienceverse.sqlite
+        [Service]
+        User=scienceverse-api
+        Group=scienceverse-api
+        WorkingDirectory={{ scienceverse_api_data_dir }}
+        ExecStart={{ scienceverse_api_dir }}/venv/bin/datasette serve \
+          --immutable {{ scienceverse_api_data_dir }}/scienceverse.sqlite \
+          --metadata {{ scienceverse_api_dir }}/metadata.yml \
+          --host 127.0.0.1 --port {{ scienceverse_api_port }} --cors \
+          --setting base_url /scienceverse-api/ \
+          --setting force_https_urls on \
+          --setting sql_time_limit_ms {{ scienceverse_api_sql_time_ms }} \
+          --setting max_returned_rows 1000 \
+          --setting default_page_size 100 \
+          --setting allow_download off \
+          --setting suggest_facets off \
+          --setting num_sql_threads 4 \
+          --setting default_cache_ttl 600
+        Restart=always
+        RestartSec=5
+        MemoryMax=4G
+        NoNewPrivileges=yes
+        ProtectSystem=strict
+        ProtectHome=yes
+        PrivateTmp=yes
+        [Install]
+        WantedBy=multi-user.target
+    - name: scienceverse-api-update.service
+      content: |
+        # Managed by the metacheck SURF Research Cloud component.
+        [Unit]
+        Description=Scienceverse Database search API: put the newest database in place
+        After=network-online.target
+        Wants=network-online.target
+        [Service]
+        Type=oneshot
+        Environment=SCIENCEVERSE_API_DIR={{ scienceverse_api_data_dir }}
+        Environment=SCIENCEVERSE_API_URL={{ scienceverse_api_release_url }}
+        Environment=SCIENCEVERSE_API_SCHEMA={{ scienceverse_api_schema }}
+        Environment=SCIENCEVERSE_API_USER=scienceverse-api
+        ExecStart=/usr/local/sbin/scienceverse-api-update
+        Nice=10
+        IOSchedulingClass=idle
+    - name: scienceverse-api-update.timer
+      content: |
+        # Managed by the metacheck SURF Research Cloud component.
+        [Unit]
+        Description=Scienceverse Database search API: look for a new database every two hours
+        [Timer]
+        OnCalendar=*-*-* 00/2:20
+        RandomizedDelaySec=10min
+        Persistent=true
+        [Install]
+        WantedBy=timers.target
+  register: scienceverse_api_units
+
+- name: Read the systemd files again
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: scienceverse_api_units.changed
+
+- name: Look for the database
+  ansible.builtin.stat:
+    path: "{{ scienceverse_api_data_dir }}/scienceverse.sqlite"
+  register: scienceverse_api_db
+
+# The first time only (about 0.5 GB to download, 2 GB unpacked); later the
+# timer does it. The update starts the API when it is done.
+- name: Download the database
+  ansible.builtin.systemd:
+    name: scienceverse-api-update.service
+    state: started
+  when: not scienceverse_api_db.stat.exists
+
+- name: Enable the search API and the update timer
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop:
+    - scienceverse-api-update.timer
+    - scienceverse-api.service
+
+- name: Restart the search API (new Datasette, metadata or service)
+  ansible.builtin.systemd:
+    name: scienceverse-api
+    state: restarted
+  when: scienceverse_api_pip.changed or scienceverse_api_metadata.changed or scienceverse_api_units.changed
+
+- name: Wait for the search API to answer
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ scienceverse_api_port }}/-/versions.json"
+  register: scienceverse_api_up
+  until: scienceverse_api_up.status == 200
+  retries: 30
+  delay: 3
+
+- name: The search API's nginx location and per-visitor limit
+  when: nginx_locations.stat.exists
+  block:
+    - name: Install the per-visitor limit for the search API
+      ansible.builtin.copy:
+        dest: /etc/nginx/conf.d/scienceverse-api-limit.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by the metacheck SURF Research Cloud component.
+          # The Scienceverse Database search API (/scienceverse-api/): every
+          # request counts, {{ scienceverse_api_rate }} per address, burst {{ scienceverse_api_burst }}.
+          limit_req_zone $binary_remote_addr zone=scienceverse_api:10m rate={{ scienceverse_api_rate }};
+      register: scienceverse_api_limit
+
+    - name: Install the search API's nginx location (open to anyone)
+      ansible.builtin.copy:
+        dest: /etc/nginx/app-location-conf.d/scienceverse-api.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by the metacheck SURF Research Cloud component.
+          # The Scienceverse Database search API (Datasette on
+          # 127.0.0.1:{{ scienceverse_api_port }}, tasks/scienceverse_api.yml).
+          # Open to anyone, read only: only GET (and HEAD) requests.
+          location = /scienceverse-api {
+              return 301 /scienceverse-api/;
+          }
+          location /scienceverse-api/ {
+              limit_except GET {
+                  deny all;
+              }
+              limit_req zone=scienceverse_api burst={{ scienceverse_api_burst }} nodelay;
+              limit_req_status 429;
+              error_page 429 = @scienceverse_api_429;
+              proxy_pass http://127.0.0.1:{{ scienceverse_api_port }}/;
+              proxy_http_version 1.1;
+              proxy_set_header Host $host;
+              proxy_set_header X-Real-IP $remote_addr;
+              proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+              proxy_set_header X-Forwarded-Proto $scheme;
+              proxy_read_timeout 60s;
+              # Datasette is not running: being restarted with a new database
+              error_page 502 = @scienceverse_api_503;
+          }
+          location @scienceverse_api_503 {
+              default_type application/json;
+              add_header Access-Control-Allow-Origin "*" always;
+              add_header Retry-After 60 always;
+              return 503 '{"ok":false,"error":"The search API is being restarted. Try again in a minute."}';
+          }
+          location @scienceverse_api_429 {
+              default_type application/json;
+              add_header Access-Control-Allow-Origin "*" always;
+              add_header Retry-After 60 always;
+              return 429 '{"ok":false,"error":"Too many requests from your address. Wait a minute and try again."}';
+          }
+      register: scienceverse_api_nginx
+
+    - name: Check and reload nginx for the search API
+      ansible.builtin.shell: nginx -t && systemctl reload nginx
+      when: scienceverse_api_limit.changed or scienceverse_api_nginx.changed

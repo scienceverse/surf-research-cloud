@@ -137,6 +137,11 @@
       metacheck_smtp_url: "none"
       metacheck_smtp_user: "none"
       metacheck_smtp_password: "none"
+      # "true" = the Scienceverse Database search API at /scienceverse-api/,
+      # open to anyone (Datasette; tasks/scienceverse_api.yml): about 3 GB of
+      # disk, a new database each night from scienceverse/scienceverse-database.
+      # "false" = not installed, or switched off (the database stays on disk).
+      metacheck_scienceverse_api: "false"
     # A Discord channel's webhook (https://discord.com/api/webhooks/...) for
     # short messages: each finished or failed PsyArXiv report, mistakes readers
     # report, and problems the server watch finds (api/notify.R, api/watch.R).
@@ -188,6 +193,20 @@
     # installed modules (METACHECK_MODULES_DIR), readable by the shiny user
     metacheck_modules_dir: /opt/metacheck-component/modules
     metacheck_log_dir: /var/log/metacheck
+    # the Scienceverse Database search API (metacheck_scienceverse_api)
+    scienceverse_api_dir: /opt/scienceverse-api
+    scienceverse_api_data_dir: /var/lib/scienceverse-api
+    scienceverse_api_port: 8001
+    scienceverse_api_datasette: "0.65.7"
+    scienceverse_api_release_url: https://github.com/scienceverse/scienceverse-database/releases/download/api-database
+    # the database's schema_version (its meta table) that metadata.yml's
+    # queries were written for; a database with another one is not put in place
+    scienceverse_api_schema: "1"
+    # each SQL query is stopped after this many milliseconds
+    scienceverse_api_sql_time_ms: 5000
+    # requests per visitor's address (nginx)
+    scienceverse_api_rate: "120r/m"
+    scienceverse_api_burst: 60
     status_dir: /var/log/metacheck
     status_file: /var/log/metacheck/status.txt
     bibr_local_key_file: /etc/bibr/api_key
@@ -1361,6 +1380,40 @@
         msg: "SRC-Nginx is not installed: the app is only reachable on the workspace itself (http://127.0.0.1:{{ metacheck_shiny_port }}/metacheck/)."
       when: not nginx_locations.stat.exists
 
+    # ------------------------------------------------------------------
+    # The Scienceverse Database search API (metacheck_scienceverse_api)
+    # ------------------------------------------------------------------
+    # A failure here does not stop the rest of the playbook: the app and the
+    # web interface do not need the search API.
+    - name: The Scienceverse Database search API
+      when: metacheck_scienceverse_api | bool
+      block:
+        - name: Install the search API
+          ansible.builtin.include_tasks: tasks/scienceverse_api.yml
+      rescue:
+        - name: Note that the search API could not be installed
+          ansible.builtin.debug:
+            msg: "The Scienceverse Database search API could not be installed: {{ ansible_failed_result.msg | default('see the task above') }}"
+
+    - name: Switch the search API off (metacheck_scienceverse_api = false; the database stays)
+      when: not (metacheck_scienceverse_api | bool)
+      ansible.builtin.shell: |
+        changed=0
+        if [ -f /etc/nginx/app-location-conf.d/scienceverse-api.conf ]; then
+          rm -f /etc/nginx/app-location-conf.d/scienceverse-api.conf
+          nginx -t && systemctl reload nginx
+          changed=1
+        fi
+        for unit in scienceverse-api-update.timer scienceverse-api.service; do
+          if systemctl is-enabled -q "$unit" 2>/dev/null; then
+            systemctl disable --now "$unit"
+            changed=1
+          fi
+        done
+        echo "changed=$changed"
+      register: scienceverse_api_off
+      changed_when: "'changed=1' in scienceverse_api_off.stdout"
+
     - name: Free disk space
       ansible.builtin.include_tasks: tasks/cleanup.yml
 
@@ -1401,3 +1454,4 @@
           - "{{ ('Local model for the power check: ' ~ metacheck_llm_model ~ ' at ' ~ ollama_url) if metacheck_local_llm | bool else (('Model for the power check: ' ~ metacheck_llm_model ~ ' on the bibr workspace, ' ~ metacheck_shared_llm_url) if metacheck_shared_llm | bool else (('Model for the power check: ' ~ metacheck_llm_model ~ ' on ' ~ metacheck_llm_name_value ~ ', ' ~ metacheck_url_llm_base) if metacheck_url_llm | bool else 'No model for the power check')) }}"
           - "{{ ('Models tried first for the power check: ' ~ metacheck_llm_first_models ~ ' on ' ~ metacheck_llm_first_name_value ~ ', ' ~ metacheck_llm_first_url_value) if metacheck_llm_first_url != 'none' else 'No models tried first for the power check' }}"
           - "Web interface: {{ metacheck_api_workers }} job(s) at a time{{ (', the code of each with at most ' ~ metacheck_sandbox_cpus_value ~ ' processors and ' ~ metacheck_sandbox_memory_mb ~ ' MB') if metacheck_sandbox_on | bool else ', no code is run' }}"
+          - "{{ 'Scienceverse Database search API: /scienceverse-api/ on the workspace URL (Datasette on 127.0.0.1:' ~ scienceverse_api_port ~ ')' if metacheck_scienceverse_api | bool else 'No Scienceverse Database search API' }}"
