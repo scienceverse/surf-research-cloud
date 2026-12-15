@@ -3,8 +3,11 @@
 # Datasette serving the database as one read-only SQLite file, at
 # /scienceverse-api/ on the workspace URL, open to anyone (the database is
 # public: scienceverse/scienceverse-database). Programs get JSON by adding
-# .json to an address; read-only SQL is allowed, each query stopped after
-# scienceverse_api_sql_time_ms.
+# .json to an address; read-only SQL is allowed, each query stopped after 5
+# seconds (files/scienceverse-api/datasette.yml). AI assistants connect to
+# /scienceverse-api/-/mcp (MCP, the plugin datasette-mcp), which needs
+# Datasette 1.0 and Python 3.11 or later: Python 3.12 comes from the
+# deadsnakes archive for Ubuntu.
 #
 # The file comes from the release api-database of
 # scienceverse/scienceverse-database, made each night by its site build. The
@@ -32,20 +35,51 @@
     - { path: "{{ scienceverse_api_dir }}", owner: root }
     - { path: "{{ scienceverse_api_data_dir }}", owner: scienceverse-api }
 
-- name: Install Datasette in its own Python environment
+- name: Add the deadsnakes archive (newer Python versions for Ubuntu)
+  ansible.builtin.apt_repository:
+    repo: ppa:deadsnakes/ppa
+    state: present
+    update_cache: true
+
+- name: Install Python 3.12
+  ansible.builtin.apt:
+    name:
+      - python3.12
+      - python3.12-venv
+    state: present
+
+# A Python environment made with another Python version (Datasette 0.65 ran
+# on the system's Python 3.10) is made again.
+- name: Look for the search API's Python 3.12 environment
+  ansible.builtin.stat:
+    path: "{{ scienceverse_api_dir }}/venv/bin/python3.12"
+  register: scienceverse_api_venv
+
+- name: Remove a Python environment of another Python version
+  ansible.builtin.file:
+    path: "{{ scienceverse_api_dir }}/venv"
+    state: absent
+  when: not scienceverse_api_venv.stat.exists
+
+- name: Install Datasette and its MCP plugin in their own Python environment
   ansible.builtin.pip:
-    name: "datasette=={{ scienceverse_api_datasette }}"
+    name:
+      - "datasette=={{ scienceverse_api_datasette }}"
+      - "datasette-mcp=={{ scienceverse_api_datasette_mcp }}"
     virtualenv: "{{ scienceverse_api_dir }}/venv"
-    virtualenv_command: /usr/bin/python3 -m venv
+    virtualenv_command: /usr/bin/python3.12 -m venv
   register: scienceverse_api_pip
 
-- name: Install the search API's metadata (titles and search queries)
+- name: Install the search API's configuration (settings, searches, MCP) and titles
   ansible.builtin.copy:
-    src: files/scienceverse-api/metadata.yml
-    dest: "{{ scienceverse_api_dir }}/metadata.yml"
+    src: "files/scienceverse-api/{{ item }}"
+    dest: "{{ scienceverse_api_dir }}/{{ item }}"
     owner: root
     group: root
     mode: "0644"
+  loop:
+    - datasette.yml
+    - metadata.yml
   register: scienceverse_api_metadata
 
 - name: Install the database update command
@@ -77,17 +111,9 @@
         WorkingDirectory={{ scienceverse_api_data_dir }}
         ExecStart={{ scienceverse_api_dir }}/venv/bin/datasette serve \
           --immutable {{ scienceverse_api_data_dir }}/scienceverse.sqlite \
+          --config {{ scienceverse_api_dir }}/datasette.yml \
           --metadata {{ scienceverse_api_dir }}/metadata.yml \
-          --host 127.0.0.1 --port {{ scienceverse_api_port }} --cors \
-          --setting base_url /scienceverse-api/ \
-          --setting force_https_urls on \
-          --setting sql_time_limit_ms {{ scienceverse_api_sql_time_ms }} \
-          --setting max_returned_rows 1000 \
-          --setting default_page_size 100 \
-          --setting allow_download off \
-          --setting suggest_facets off \
-          --setting num_sql_threads 4 \
-          --setting default_cache_ttl 600
+          --host 127.0.0.1 --port {{ scienceverse_api_port }} --cors
         Restart=always
         RestartSec=5
         MemoryMax=4G
@@ -153,7 +179,7 @@
     - scienceverse-api-update.timer
     - scienceverse-api.service
 
-- name: Restart the search API (new Datasette, metadata or service)
+- name: Restart the search API (new Datasette, configuration or service)
   ansible.builtin.systemd:
     name: scienceverse-api
     state: restarted
@@ -193,9 +219,30 @@
           # Managed by the metacheck SURF Research Cloud component.
           # The Scienceverse Database search API (Datasette on
           # 127.0.0.1:{{ scienceverse_api_port }}, tasks/scienceverse_api.yml).
-          # Open to anyone, read only: only GET (and HEAD) requests.
+          # Open to anyone, read only: only GET (and HEAD) requests, except
+          # for MCP.
           location = /scienceverse-api {
               return 301 /scienceverse-api/;
+          }
+          # MCP for AI assistants (Streamable HTTP: POST, GET for a stream of
+          # messages, DELETE to end a session). Its tools only read.
+          location = /scienceverse-api/-/mcp {
+              limit_except GET POST DELETE {
+                  deny all;
+              }
+              limit_req zone=scienceverse_api burst={{ scienceverse_api_burst }} nodelay;
+              limit_req_status 429;
+              error_page 429 = @scienceverse_api_429;
+              proxy_pass http://127.0.0.1:{{ scienceverse_api_port }}/-/mcp;
+              proxy_http_version 1.1;
+              proxy_set_header Host $host;
+              proxy_set_header X-Real-IP $remote_addr;
+              proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+              proxy_set_header X-Forwarded-Proto $scheme;
+              proxy_buffering off;
+              proxy_read_timeout 300s;
+              client_max_body_size 1m;
+              error_page 502 = @scienceverse_api_503;
           }
           location /scienceverse-api/ {
               limit_except GET {

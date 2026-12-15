@@ -1,0 +1,117 @@
+# Managed by the metacheck SURF Research Cloud component (scienceverse/surf-research-cloud).
+# Datasette's configuration for the Scienceverse Database search API
+# (tasks/scienceverse_api.yml; the titles are in metadata.yml).
+settings:
+  base_url: /scienceverse-api/
+  force_https_urls: true
+  # each SQL query is stopped after 5 seconds, and gives at most 1000 rows
+  sql_time_limit_ms: 5000
+  max_returned_rows: 1000
+  default_page_size: 100
+  # the whole file is on the release api-database
+  allow_download: false
+  suggest_facets: false
+  num_sql_threads: 4
+  default_cache_ttl: 600
+# MCP for AI assistants at /scienceverse-api/-/mcp (datasette-mcp): the
+# tables' schema, read-only SQL, and the searches below.
+plugins:
+  datasette-mcp:
+    canned_queries: true
+# Every table can also be searched with ?_search= and filtered by its
+# columns; the queries below add the study each result belongs to. Their q is
+# split into words, and a result has every word (as ?_search= does); an empty
+# q finds nothing. At most max_returned_rows results ("truncated": true when
+# there are more).
+databases:
+  scienceverse:
+    tables:
+      studies:
+        label_column: title
+    queries:
+      search_studies:
+        title: Search studies
+        sql: |-
+          with recursive split(word, rest) as (
+            select '', trim(:q) || ' '
+            union all
+            select substr(rest, 1, instr(rest, ' ') - 1), ltrim(substr(rest, instr(rest, ' ') + 1))
+            from split where rest <> ''
+          ), query(m) as (
+            select group_concat('"' || replace(word, '"', '""') || '"', ' ') from split where word <> ''
+          )
+          select s.study_id, s.title, s.authors, s.doi, s.source_label, s.date_published,
+            s.n_files, s.n_variables, s.n_scales, s.site_url
+          from studies_fts f join studies s on s.rowid = f.rowid
+          where studies_fts match coalesce((select m from query), '""')
+          order by f.rank
+      search_variables:
+        title: Search variables (name, label, question, value codes)
+        sql: |-
+          with recursive split(word, rest) as (
+            select '', trim(:q) || ' '
+            union all
+            select substr(rest, 1, instr(rest, ' ') - 1), ltrim(substr(rest, instr(rest, ' ') + 1))
+            from split where rest <> ''
+          ), query(m) as (
+            select group_concat('"' || replace(word, '"', '""') || '"', ' ') from split where word <> ''
+          )
+          select v.variable_id, v.name, v.label, v.question, v.level, v.value_codes,
+            v.scale_id, v.file_name, v.study_id, s.title as study_title
+          from variables_fts f
+            join variables v on v.variable_id = f.rowid
+            join studies s on s.study_id = v.study_id
+          where variables_fts match coalesce((select m from query), '""')
+          order by f.rank
+      search_scales:
+        title: Search scales (name, instrument, items, answers)
+        sql: |-
+          with recursive split(word, rest) as (
+            select '', trim(:q) || ' '
+            union all
+            select substr(rest, 1, instr(rest, ' ') - 1), ltrim(substr(rest, instr(rest, ' ') + 1))
+            from split where rest <> ''
+          ), query(m) as (
+            select group_concat('"' || replace(word, '"', '""') || '"', ' ') from split where word <> ''
+          )
+          select c.scale_id, c.name, c.instrument, c.abbreviation, c.n_items, c.items,
+            c.alpha, c.data_file, c.study_id, s.title as study_title
+          from scales_fts f
+            join scales c on c.scale_id = f.rowid
+            join studies s on s.study_id = c.study_id
+          where scales_fts match coalesce((select m from query), '""')
+          order by f.rank
+      search_code:
+        title: Search code files (their text)
+        sql: |-
+          with recursive split(word, rest) as (
+            select '', trim(:q) || ' '
+            union all
+            select substr(rest, 1, instr(rest, ' ') - 1), ltrim(substr(rest, instr(rest, ' ') + 1))
+            from split where rest <> ''
+          ), query(m) as (
+            select group_concat('"' || replace(word, '"', '""') || '"', ' ') from split where word <> ''
+          )
+          select cf.code_file_id, cf.path, cf.language, cf.size, cf.study_id,
+            s.title as study_title, t.code_text_id
+          from code_texts_fts f
+            join code_texts t on t.code_text_id = f.rowid
+            join code_files cf on cf.sha256 = t.sha256
+            join studies s on s.study_id = cf.study_id
+          where code_texts_fts match coalesce((select m from query), '""')
+          order by f.rank
+      search_references:
+        title: Search cited works (title, authors, journal, DOI)
+        sql: |-
+          with recursive split(word, rest) as (
+            select '', trim(:q) || ' '
+            union all
+            select substr(rest, 1, instr(rest, ' ') - 1), ltrim(substr(rest, instr(rest, ' ') + 1))
+            from split where rest <> ''
+          ), query(m) as (
+            select group_concat('"' || replace(word, '"', '""') || '"', ' ') from split where word <> ''
+          )
+          select w.work_id, w.title, w.authors, w.year, w.journal, w.doi, w.n_studies
+          from works_fts f join works w on w.work_id = f.rowid
+          where works_fts match coalesce((select m from query), '""')
+          order by f.rank
