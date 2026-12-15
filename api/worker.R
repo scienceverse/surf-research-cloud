@@ -1201,7 +1201,10 @@ do_job <- function(job_dir, keys = list()) {
       # report shows only as a table in the text; repo_check's ownership (whose
       # deposit each linked repository is: the paper's own, the authors'
       # earlier work, or other people's) and table_not_checked (the files of
-      # the deposits that are not the paper's own, left out of the checks);
+      # the deposits that are not the paper's own, left out of the checks)
+      # and repo_metadata (each linked repository's licence, DOI, title and
+      # creators, which repo_check reads in requests it makes anyway; the
+      # RO-Crates of the report sites take the licence from it);
       # code_check's version_pin (whether the code records its package
       # versions) and reproducibility_check's per_paper (its counts per
       # paper); and what a TRO declaration of the run needs (metacheck #404,
@@ -1220,6 +1223,7 @@ do_job <- function(job_dir, keys = list()) {
           naming_issues = r$naming_issues, useless_files = r$useless_files,
           findings = r$findings, careless = r$careless,
           ownership = r$ownership, table_not_checked = r$table_not_checked,
+          repo_metadata = r$repo_metadata,
           version_pin = r$version_pin, per_paper = r$per_paper,
           run_results = run_results_kept(r$run_results), modifications = r$modifications,
           artifacts = r$artifacts, environment = r$environment)))))
