@@ -1042,6 +1042,45 @@ rather than metacheck's `mime`-based helper, because `mime` does not find the fi
 when its `Content-Type` line comes before its `Content-Disposition` line, which is
 how .NET and PowerShell send it.
 
+## The Scienceverse Database search API
+
+With `metacheck_scienceverse_api = true` the metacheck workspace serves the
+Scienceverse Database (scienceverse/scienceverse-database) at
+`https://<workspace>/scienceverse-api/`, open to anyone, with
+[Datasette](https://datasette.io) 0.65 (`tasks/scienceverse_api.yml`, service
+`scienceverse-api`, `127.0.0.1:8001`). The database is one read-only SQLite file
+(about 2 GB, in `/var/lib/scienceverse-api/`) with every study, file, variable,
+scale, code file and reference; the database repository's
+`scripts/build_api_db.py` describes its tables.
+
+```
+https://<workspace>/scienceverse-api/scienceverse/variables.json?_search=self-esteem&_shape=array
+https://<workspace>/scienceverse-api/scienceverse/scales.json?study_id=researchbox-3048
+https://<workspace>/scienceverse-api/scienceverse/search_variables.json?q=rosenberg
+https://<workspace>/scienceverse-api/scienceverse.json?sql=select+count(*)+from+variables
+```
+
+- Every table page gives JSON with `.json` (`_shape=array` for a plain list of
+  rows), searches with `?_search=` where the table has a full-text index
+  (studies, variables, scales, works, code_texts), and filters by any column
+  (`?study_id=...`, `?n__gt=100`). Pages hold 100 rows; `next_url` gives the next.
+- `search_studies`, `search_variables`, `search_scales`, `search_code` and
+  `search_references` (`files/scienceverse-api/metadata.yml`) search with `?q=`
+  and add the study each result belongs to; a result has every word of `q`.
+- Read-only SQL is allowed (`?sql=`); a query is stopped after 5 seconds, and at
+  most 1000 rows are returned. Downloading the whole file is switched off here:
+  it is on the database repository's release `api-database`.
+- Only GET requests, 120 a minute per address, burst 60; more get a 429 answer
+  in JSON. Any web page may use it (`Access-Control-Allow-Origin: *`).
+
+The timer `scienceverse-api-update` looks every two hours whether the release
+`api-database` has a new file (made each night by the database's site build).
+`/usr/local/sbin/scienceverse-api-update` downloads it, puts it in place only when
+its checksum matches, SQLite finds nothing wrong in it and its `schema_version` is
+the one `metadata.yml`'s queries were written for (`scienceverse_api_schema`), and
+restarts Datasette (a few seconds of 503 answers). `sudo scienceverse-api-update
+--force` downloads now; `journalctl -u scienceverse-api-update` shows what it did.
+
 ## Component definitions (SRC portal, Development → Components → +)
 
 | Field | bibr | metacheck |
@@ -1132,6 +1171,7 @@ public access on the server.
 | `metacheck_max_upload` | `100M` | largest PDF nginx accepts |
 | `metacheck_public` | `false` | `true` opens the app and the web interface to anyone, without the SRAM login (see "A public metacheck app") |
 | `metacheck_auto_update` | `true` | `true` installs new versions of metacheck (`metacheck_ref`) and of the modules by itself (see "Installing new versions by itself"); `false` = only when the playbook runs |
+| `metacheck_scienceverse_api` | `false` | `true` = the Scienceverse Database search API at `/scienceverse-api/`, open to anyone (see "The Scienceverse Database search API"); `false` = not installed, or switched off |
 
 Secrets are generated on the workspace (`/etc/bibr/`, root only); nothing secret is
 kept in this repository or in SRC.
