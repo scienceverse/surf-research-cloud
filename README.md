@@ -506,8 +506,8 @@ job has a model, off for the rest. The checks that would otherwise use it are
 `codebook_check`, `data_check`, `repo_check`, `psychds_check` and
 `reproducibility_check`; on processors only (`ollama-cpu`) the codebook check alone
 took most of an hour. Installed modules get no model at all, also not for their own
-calls: `tue_datamanager_check` then checks the README by its headings and writes no
-revised README. To let another check use the model, add it to `LLM_MODULES`.
+calls: `tue_datamanager_check` then checks the README by its headings and labels
+and drafts a template-structured revised README with `[TO ADD]` placeholders. To let another check use the model, add it to `LLM_MODULES`.
 
 ## Messages to Discord
 
@@ -935,10 +935,13 @@ Modules installed from GitHub (`metacheck_modules`), such as
 data package the way TU/e's data managers do), run on an uploaded .zip or a link
 instead of the usual folder check: `POST /api/jobs` with `kind=repocheck`, or
 `POST /api/repocheck`, with the field `modules=tue_datamanager_check`. For a .zip the
-worker unpacks it as for a folder check; a link (checked as for a folder check: public
-addresses only) is given to the module, which fetches the repository's public files
-itself (100 MB per file, 500 MB in all). The worker sets up the workspace's language
-model, runs that one module and returns the module's own full report; the module runs
+worker unpacks it as for a folder check unless `input_source=zip` is sent for
+`tue_datamanager_check` (in which case the validated `.zip` is passed intact so the
+zipped-package and outer-junk checks run as expected; `input_source=folder` or omitting
+`input_source` unpacks it first); a link or bare DOI (`10.xxxx/...`, checked as for a
+folder check: public addresses only) is given to the module, which lists the repository
+and downloads only the files content checks need. The worker runs that one module with
+the LLM disabled and returns the module's own full report; the module runs
 the metacheck modules it needs itself. `tue_datamanager_check` also takes
 `human_participants=true` or `false` (whether people took part, when the sender knows).
 Only the administrator installs modules; a module that is not installed or more than
@@ -946,9 +949,9 @@ one module is refused (HTTP 400), and a paper report cannot ask for an installed
 module. `GET /api/modules` lists them under `installed`.
 
 ```sh
-curl -F kind=repocheck -F modules=tue_datamanager_check -F file=@package.zip \
+curl -F kind=repocheck -F modules=tue_datamanager_check -F input_source=zip -F file=@package.zip \
      https://<workspace>/api/jobs
-curl -F kind=repocheck -F modules=tue_datamanager_check -F url=https://github.com/user/repo \
+curl -F kind=repocheck -F modules=tue_datamanager_check -F url=10.5281/zenodo.13136174 \
      https://<workspace>/api/jobs
 ```
 

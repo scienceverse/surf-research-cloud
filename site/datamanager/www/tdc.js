@@ -353,10 +353,12 @@ function setup(section) {
       let file = null, filename = null, name;
       if (c.url) {
         fields.url = c.url;
-        name = c.url.replace(/^https?:\/\//i, "").replace(/[\/?#]+$/, "").split("/").filter(Boolean).slice(-1)[0] || "repository";
+        name = c.url.replace(/[?#].*$/, "").replace(/^https?:\/\//i, "").replace(/\/+$/, "").split("/").filter(Boolean).slice(-1)[0] || "repository";
       } else if (c.zip) {
+        fields.input_source = "zip";
         file = c.zip; filename = c.zip.name; name = baseName(c.zip.name);
       } else {
+        fields.input_source = "folder";
         const zip = new JSZip();
         for (const f of c.files) zip.file(f.path, f.file, { date: new Date(f.file.lastModified || Date.now()) });
         ui.progress(0, "Packing the folder…");
