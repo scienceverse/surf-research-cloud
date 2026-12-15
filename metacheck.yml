@@ -197,13 +197,12 @@
     scienceverse_api_dir: /opt/scienceverse-api
     scienceverse_api_data_dir: /var/lib/scienceverse-api
     scienceverse_api_port: 8001
-    scienceverse_api_datasette: "0.65.7"
+    scienceverse_api_datasette: "1.0a48"
+    scienceverse_api_datasette_mcp: "0.4"
     scienceverse_api_release_url: https://github.com/scienceverse/scienceverse-database/releases/download/api-database
-    # the database's schema_version (its meta table) that metadata.yml's
+    # the database's schema_version (its meta table) that datasette.yml's
     # queries were written for; a database with another one is not put in place
     scienceverse_api_schema: "1"
-    # each SQL query is stopped after this many milliseconds
-    scienceverse_api_sql_time_ms: 5000
     # requests per visitor's address (nginx)
     scienceverse_api_rate: "120r/m"
     scienceverse_api_burst: 60

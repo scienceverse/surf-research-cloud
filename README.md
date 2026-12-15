@@ -1047,17 +1047,18 @@ how .NET and PowerShell send it.
 With `metacheck_scienceverse_api = true` the metacheck workspace serves the
 Scienceverse Database (scienceverse/scienceverse-database) at
 `https://<workspace>/scienceverse-api/`, open to anyone, with
-[Datasette](https://datasette.io) 0.65 (`tasks/scienceverse_api.yml`, service
-`scienceverse-api`, `127.0.0.1:8001`). The database is one read-only SQLite file
-(about 2 GB, in `/var/lib/scienceverse-api/`) with every study, file, variable,
-scale, code file and reference; the database repository's
-`scripts/build_api_db.py` describes its tables.
+[Datasette](https://datasette.io) 1.0 (`tasks/scienceverse_api.yml`, service
+`scienceverse-api`, `127.0.0.1:8001`, on Python 3.12 from the deadsnakes
+archive). The database is one read-only SQLite file (about 2 GB, in
+`/var/lib/scienceverse-api/`) with every study, file, variable, scale, code file
+and reference; the database repository's `scripts/build_api_db.py` describes its
+tables.
 
 ```
 https://<workspace>/scienceverse-api/scienceverse/variables.json?_search=self-esteem&_shape=array
 https://<workspace>/scienceverse-api/scienceverse/scales.json?study_id=researchbox-3048
 https://<workspace>/scienceverse-api/scienceverse/search_variables.json?q=rosenberg
-https://<workspace>/scienceverse-api/scienceverse.json?sql=select+count(*)+from+variables
+https://<workspace>/scienceverse-api/scienceverse/-/query.json?sql=select+count(*)+from+variables
 ```
 
 - Every table page gives JSON with `.json` (`_shape=array` for a plain list of
@@ -1065,19 +1066,25 @@ https://<workspace>/scienceverse-api/scienceverse.json?sql=select+count(*)+from+
   (studies, variables, scales, works, code_texts), and filters by any column
   (`?study_id=...`, `?n__gt=100`). Pages hold 100 rows; `next_url` gives the next.
 - `search_studies`, `search_variables`, `search_scales`, `search_code` and
-  `search_references` (`files/scienceverse-api/metadata.yml`) search with `?q=`
+  `search_references` (`files/scienceverse-api/datasette.yml`) search with `?q=`
   and add the study each result belongs to; a result has every word of `q`.
-- Read-only SQL is allowed (`?sql=`); a query is stopped after 5 seconds, and at
-  most 1000 rows are returned. Downloading the whole file is switched off here:
-  it is on the database repository's release `api-database`.
-- Only GET requests, 120 a minute per address, burst 60; more get a 429 answer
-  in JSON. Any web page may use it (`Access-Control-Allow-Origin: *`).
+- Read-only SQL is allowed (`/scienceverse/-/query.json?sql=`); a query is
+  stopped after 5 seconds, and at most 1000 rows are returned. `_extra=columns`
+  adds the column names to an answer (needed when it has no rows). Downloading
+  the whole file is switched off here: it is on the database repository's
+  release `api-database`.
+- Only GET requests (and POST and DELETE for MCP, below), 120 a minute per
+  address, burst 60; more get a 429 answer in JSON. Any web page may use it (`Access-Control-Allow-Origin: *`).
+- AI assistants connect to `https://<workspace>/scienceverse-api/-/mcp` (MCP,
+  Streamable HTTP; the plugin [datasette-mcp](https://github.com/datasette/datasette-mcp)),
+  with tools that give the tables' schema, run read-only SQL and run the five
+  searches. These requests count towards the same limit.
 
 The timer `scienceverse-api-update` looks every two hours whether the release
 `api-database` has a new file (made each night by the database's site build).
 `/usr/local/sbin/scienceverse-api-update` downloads it, puts it in place only when
 its checksum matches, SQLite finds nothing wrong in it and its `schema_version` is
-the one `metadata.yml`'s queries were written for (`scienceverse_api_schema`), and
+the one `datasette.yml`'s queries were written for (`scienceverse_api_schema`), and
 restarts Datasette (a few seconds of 503 answers). `sudo scienceverse-api-update
 --force` downloads now; `journalctl -u scienceverse-api-update` shows what it did.
 
