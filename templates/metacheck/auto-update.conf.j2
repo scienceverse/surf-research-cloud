@@ -7,7 +7,12 @@ METACHECK_MODULES_DIR="{{ metacheck_modules_dir }}"
 COMPONENT_DIR="{{ metacheck_component_dir }}"
 API_PORT="{{ metacheck_api_port }}"
 # During an update no queued job starts (the web interface reads this file);
-# the update waits for the running jobs, at most DRAIN_MAX_MINUTES: a job
-# that runs code may take 60 minutes before the web interface stops it.
+# the update waits for the running jobs at most DRAIN_WAIT_MINUTES, and
+# otherwise lets the queued jobs start and tries again at its next run. Once
+# it has been put off for POSTPONE_MAX_HOURS, it waits up to DRAIN_MAX_MINUTES:
+# a job that runs code may take 70 minutes (60, and 10 for its report) before
+# the web interface stops it.
 DRAIN_FILE=/run/metacheck-api.drain
-DRAIN_MAX_MINUTES=65
+DRAIN_WAIT_MINUTES=10
+POSTPONE_MAX_HOURS=3
+DRAIN_MAX_MINUTES=75
