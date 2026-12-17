@@ -1310,9 +1310,13 @@ minutes after the workspace starts, then 15 minutes after each run ends. When
 the branch metacheck is installed from (`metacheck_ref`, `dev`) or an installed
 module has a newer commit, the script
 
-1. waits until the web interface has no running or waiting job (at most 30
-   minutes; otherwise it tries again at the next run), because a job's R
-   process stops with the web interface;
+1. drains the web interface: no queued job starts, and the script waits until
+   no job runs, because a job's R process stops with the web interface. It
+   waits at most 10 minutes (`DRAIN_WAIT_MINUTES`); when a job still runs then,
+   the queued jobs start again and the script tries again at its next run, so
+   one long job does not hold the queue. Once the update has been put off for
+   3 hours (`POSTPONE_MAX_HOURS`), the script waits up to 75 minutes
+   (`DRAIN_MAX_MINUTES`), longer than any job may run;
 2. stops the web interface, so no job starts during the install;
 3. installs with the playbook's own scripts (`install-metacheck.R`,
    `install-modules.R`, `fetch-api-helpers.sh`); when an install fails, R keeps
