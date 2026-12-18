@@ -150,6 +150,21 @@ location @metacheck_api_429 {
 }
 
 {% endif %}
+# What the server watch (api/watch.R) finds wrong now, by short name, and
+# when it last checked: for a dashboard outside the server. Same login as the
+# website. Absent (404) until the watch has run once.
+location = /server-status.json {
+{% if metacheck_nginx_public | bool %}
+    # Open to anyone (names of what is not working, no messages).
+{% else %}
+    error_page 401 = @custom_401;
+    auth_request /validate;
+{% endif %}
+    alias /var/lib/metacheck-watch-public/status.json;
+    default_type application/json;
+    add_header Cache-Control "no-cache";
+}
+
 # Installation progress of the metacheck component (plain text).
 location = /metacheck-status {
     error_page 401 = @custom_401;
