@@ -537,10 +537,25 @@ later::later(.scheduler, 1)
 # make this server fetch from itself or from SURF's private network (the bibr
 # server, Ollama; .private_ip() and .public_ips() in paper_input.R). metacheck
 # only fetches from the repository platforms it knows, but some of those
-# (Dataverse, DSpace) run on any institution's server.
+# (Dataverse, DSpace) run on any institution's server. Bare DOIs ("10.xxxx/...")
+# and "doi:10.xxxx/..." are mapped to https://doi.org/... before the public-host
+# check so users can paste either a full URL or a DOI.
 .check_repo_url <- function(url) {
-  .check_public_url(url, paste("That does not look like a link to an online repository, such as",
-                               "https://github.com/user/repo or https://osf.io/abcde."))
+  s <- trimws(url %||% "")
+  if (grepl("^doi\\s*:\\s*10\\.\\d{4,9}/\\S+$", s, ignore.case = TRUE, perl = TRUE)) {
+    s <- paste0("https://doi.org/", sub("^doi\\s*:\\s*", "", s, ignore.case = TRUE, perl = TRUE))
+  } else if (grepl("^10\\.\\d{4,9}/\\S+$", s, perl = TRUE)) {
+    s <- paste0("https://doi.org/", s)
+  }
+  bad <- paste("That does not look like a link to an online repository, such as",
+               "https://github.com/user/repo, https://osf.io/abcde or 10.5281/zenodo.13136174.")
+  out <- .check_public_url(s, bad)
+  # Match metacheck's normalise_repo_url() synchronously: reject explicit ports
+  # at submission rather than letting a job fail later in worker.R.
+  if (!grepl("^https?://[A-Za-z0-9.-]+\\.[A-Za-z]{2,}(/|$)", out)) {
+    stop(bad, call. = FALSE)
+  }
+  out
 }
 
 # A link to a paper's file (a PDF, Word or XML file), which the worker
@@ -593,6 +608,16 @@ later::later(.scheduler, 1)
          call. = FALSE)
   }
   x
+}
+
+# Whether a .zip upload to repocheck came from a local folder packed in the
+# browser ("folder") or a .zip the user chose directly ("zip"). Installed
+# modules such as tue_datamanager_check use this to keep a user-submitted .zip
+# intact so zipped-package checks and outer junk (__MACOSX) are preserved.
+.parse_input_source <- function(x) {
+  x <- tolower(trimws(x %||% ""))
+  if (!x %in% c("", "folder", "zip")) stop("input_source must be \"folder\" or \"zip\" (or left out).", call. = FALSE)
+  if (nzchar(x)) x else NULL
 }
 
 # "true"/"false" as TRUE/FALSE; anything else (or nothing) as NA, "not known".
@@ -682,6 +707,7 @@ later::later(.scheduler, 1)
     stop("This server has no PDF converter (bibr or GROBID): send bibr JSON instead of a PDF.", call. = FALSE)
   }
   report_type <- .parse_report_type(up$fields$report_type)
+  input_source <- .parse_input_source(up$fields$input_source)
   modules <- if (kind == "convert") character(0)
              else if (kind == "repocheck") .parse_installed_module(up$fields$modules)
              else .parse_modules(up$fields$modules)
@@ -700,6 +726,7 @@ later::later(.scheduler, 1)
   else writeBin(up$raw, file.path(.job_dir(id), input))
   if (!is.null(up$downloaded)) writeBin(up$downloaded, file.path(.job_dir(id), "input.downloaded.zip"))
   jsonlite::write_json(list(kind = kind, modules = modules, input_kind = up$kind, input_file = input,
+                            input_source = input_source,
                             name = if (!is.null(url)) url else if (!is.null(psyarxiv)) psyarxiv
                                    else if (!is.null(paper_url)) .link_name(paper_url) else up$name,
                             url = url,
@@ -1079,7 +1106,8 @@ function(req, res) .one_call(req, res, "convert")
 #* @parser multi
 #* @parser octet
 #* @param file:file The .zip of the folder (or, instead, `url`)
-#* @param url A link to an online repository (GitHub, OSF, Zenodo, Dataverse, ...), instead of a .zip; the server fetches its public files
+#* @param url A link or DOI (`10.xxxx/...`) to an online repository (GitHub, OSF, Zenodo, 4TU, Dataverse, ...), instead of a .zip; the server fetches its public files
+#* @param input_source For a .zip upload to `tue_datamanager_check`: `"zip"` when the user submitted a .zip directly (passed intact so zipped-package and outer-junk checks fire), or `"folder"` when a local folder was packed in the browser (unpacked before checking; default when omitted)
 #* @param report_type "checklist" for the checklist report instead of the brief report (an installed module always gives its own checklist)
 #* @param run_code "false" to skip running the R and Python code in the sandbox (default true where the server offers it; see GET /health). With an installed module: "true" to have it run the code in the sandbox (default false)
 #* @param modules An installed module to run on the .zip or link instead, such as tue_datamanager_check (optional; see `installed` in GET /modules); returns that module's report

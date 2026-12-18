@@ -446,6 +446,96 @@ CODE_REPORT_MINUTES <- 10
   env
 }
 
+# Strip query parameters, fragments, and control characters from a URL before
+# placing it in display titles/subtitles so view-only tokens never leak into
+# saved or shared reports while the full URL is retained for fetching.
+.clean_display_url <- function(url) {
+  sub("[?#].*$", "", gsub("[[:cntrl:]]+", "", as.character(url %||% "")))
+}
+
+# Stage a repocheck job's input (URL, intact zip for tue_datamanager_check, or
+# unpacked directory) and return the paper, module args, repo_dir, and whether
+# the caller's working directory was changed to `repo`.
+.stage_repocheck_input <- function(job_dir, job, input, repo, rc,
+                                   set_status = .set_status) {
+  if (identical(job$input_kind, "url")) {
+    # A link to an online repository: metacheck fetches the public files
+    # itself (as the repository check app does), at most MAX_FILE_MB per file
+    # and MAX_DOWNLOAD_MB per repository, into this job's cache folder.
+    url <- rc$normalise_repo_url(job$url)
+    paper <- metacheck::test_paper(text = url, url = url)
+    paper$info$title <- .clean_display_url(url)
+    fetch <- rc$download_args
+    args <- list(code_check = fetch, data_check = fetch)
+    if (tryCatch("check_ownership" %in% names(metacheck::module_info("repo_check")$arg_defaults),
+                 error = function(e) FALSE)) {
+      args$repo_check <- list(check_ownership = FALSE)
+    }
+    return(list(
+      paper = paper, args = args,
+      code_place = c(list(local_only = FALSE), fetch),
+      repo_dir = NULL, chdir = FALSE
+    ))
+  }
+  if (length(job$modules) && identical(job$modules[[1]], "tue_datamanager_check") &&
+      identical(job$input_source, "zip")) {
+    # A .zip chosen directly by the user for tue_datamanager_check: validate
+    # zip safety limits first, then stage a copy of the .zip so the module
+    # sees pkg$zipped = TRUE and outer junk (e.g. __MACOSX) while keeping
+    # `input` intact until job completion so .restart_job() can recover if
+    # the worker dies mid-run.
+    set_status(job_dir, step = "checking the .zip file")
+    rc$check_zip(input)
+    title <- if (nzchar(job$name %||% "")) job$name else "data and code folder"
+    zip_base <- sub("\\.zip$", "", title, ignore.case = TRUE)
+    zip_base <- gsub("[/\\\\[:cntrl:]]", "_", zip_base)
+    if (zip_base %in% c("", ".", "..")) zip_base <- "package"
+    if (identical(zip_base, "modules")) zip_base <- "modules_folder"
+    zip_name <- paste0(zip_base, ".zip")
+    dir.create(repo)
+    if (!file.copy(input, file.path(repo, zip_name), overwrite = TRUE)) {
+      stop("Could not stage the uploaded .zip file.", call. = FALSE)
+    }
+    paper <- metacheck::test_paper()
+    paper$info$title <- title
+    return(list(
+      paper = paper,
+      args = list(repo_check = list(local_path = zip_name, local_only = TRUE)),
+      code_place = list(local_path = zip_name, local_only = TRUE),
+      repo_dir = zip_name, chdir = TRUE
+    ))
+  }
+  # A .zip of a folder: checked, unpacked, and checked from inside repo/.
+  set_status(job_dir, step = "checking the .zip file")
+  rc$check_zip(input)
+  set_status(job_dir, step = "unpacking the .zip file")
+  title <- if (nzchar(job$name %||% "")) job$name else "data and code folder"
+  unpacked <- rc$extract_zip(input, file.path(job_dir, "unpacked"))
+  unlink(input)
+  # The report names the folder by the path it is given, so the check runs
+  # from inside repo/ on a folder named after the upload (or after the
+  # folder the .zip wraps everything in), not on the full server path.
+  folder <- if (normalizePath(unpacked) == normalizePath(file.path(job_dir, "unpacked"))) title else basename(unpacked)
+  folder <- gsub("[/[:cntrl:]]", "_", folder)
+  if (folder %in% c("", ".", "..")) folder <- "folder"
+  # metacheck looks for a module in ./modules/ before the installed ones
+  # (module_find()), and the check runs from inside repo/: an upload named
+  # modules.zip holding tue_datamanager_check.R would run its own code
+  # outside the sandbox. So the folder is never called "modules".
+  if (identical(folder, "modules")) folder <- "modules_folder"
+  dir.create(repo)
+  file.rename(unpacked, file.path(repo, folder))
+  unlink(file.path(job_dir, "unpacked"), recursive = TRUE)
+  paper <- metacheck::test_paper()
+  paper$info$title <- title
+  list(
+    paper = paper,
+    args = list(repo_check = list(local_path = folder, local_only = TRUE)),
+    code_place = list(local_path = folder, local_only = TRUE),
+    repo_dir = folder, chdir = TRUE
+  )
+}
+
 do_repocheck <- function(job_dir, job) {
   rc <- .repocheck_env()
   input <- file.path(job_dir, job$input_file)
@@ -453,46 +543,15 @@ do_repocheck <- function(job_dir, job) {
   on.exit(unlink(c(input, repo, file.path(job_dir, c("unpacked", "cache", "progress.txt"))),
                  recursive = TRUE), add = TRUE)
   tryCatch({
-    if (identical(job$input_kind, "url")) {
-      # A link to an online repository: metacheck fetches the public files
-      # itself (as the repository check app does), at most MAX_FILE_MB per file
-      # and MAX_DOWNLOAD_MB per repository, into this job's cache folder.
-      url <- rc$normalise_repo_url(job$url)
-      paper <- metacheck::test_paper(text = url, url = url)
-      paper$info$title <- url
-      fetch <- rc$download_args
-      args <- list(code_check = fetch, data_check = fetch)
-      code_place <- c(list(local_only = FALSE), fetch)
-    } else {
-      # A .zip of a folder: checked, unpacked, and checked from inside repo/.
-      .set_status(job_dir, step = "checking the .zip file")
-      rc$check_zip(input)
-      .set_status(job_dir, step = "unpacking the .zip file")
-      title <- if (nzchar(job$name %||% "")) job$name else "data and code folder"
-      unpacked <- rc$extract_zip(input, file.path(job_dir, "unpacked"))
-      unlink(input)
-      # The report names the folder by the path it is given, so the check runs
-      # from inside repo/ on a folder named after the upload (or after the
-      # folder the .zip wraps everything in), not on the full server path.
-      folder <- if (normalizePath(unpacked) == normalizePath(file.path(job_dir, "unpacked"))) title else basename(unpacked)
-      folder <- gsub("[/[:cntrl:]]", "_", folder)
-      if (folder %in% c("", ".", "..")) folder <- "folder"
-      # metacheck looks for a module in ./modules/ before the installed ones
-      # (module_find()), and the check runs from inside repo/: an upload named
-      # modules.zip holding tue_datamanager_check.R would run its own code
-      # outside the sandbox. So the folder is never called "modules".
-      if (identical(folder, "modules")) folder <- "modules_folder"
-      dir.create(repo)
-      file.rename(unpacked, file.path(repo, folder))
-      unlink(file.path(job_dir, "unpacked"), recursive = TRUE)
+    staged <- .stage_repocheck_input(job_dir, job, input, repo, rc)
+    if (isTRUE(staged$chdir)) {
       old_wd <- setwd(repo)
-      on.exit(setwd(old_wd), add = TRUE)
-      repo_dir <- folder
-      paper <- metacheck::test_paper()
-      paper$info$title <- title
-      args <- list(repo_check = list(local_path = repo_dir, local_only = TRUE))
-      code_place <- list(local_path = repo_dir, local_only = TRUE)
+      on.exit(setwd(old_wd), add = TRUE, after = FALSE)
     }
+    paper <- staged$paper
+    args <- staged$args
+    code_place <- staged$code_place
+    repo_dir <- staged$repo_dir
     rc$ensure_quarto()
     # metacheck's progress messages go to progress.txt, which api.R shows as
     # the job's step.
