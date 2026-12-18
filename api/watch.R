@@ -200,6 +200,23 @@ if (length(over)) {
 dir.create(dirname(STATE), recursive = TRUE, showWarnings = FALSE)
 jsonlite::write_json(as.list(problems), STATE, auto_unbox = TRUE)
 
+# For a dashboard outside the server (METACHECK_WATCH_PUBLIC, served by nginx
+# at /server-status.json): when this check ran and the short names of what is
+# wrong now ("web", "grobid", "docx", "llm", "disk", "update", "key_<service>",
+# ...), without the messages, which are for those who look after the server.
+# A dashboard that finds the time older than two checks knows this watch
+# itself has stopped. Written under another name first, so that a reader
+# never gets half a file.
+PUBLIC <- Sys.getenv("METACHECK_WATCH_PUBLIC")
+if (nzchar(PUBLIC)) tryCatch({
+  dir.create(dirname(PUBLIC), recursive = TRUE, showWarnings = FALSE)
+  tmp <- paste0(PUBLIC, ".new")
+  jsonlite::write_json(list(checked = format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
+                            problems = I(as.character(names(problems)))),
+                       tmp, auto_unbox = TRUE)
+  file.rename(tmp, PUBLIC)
+}, error = function(e) NULL)
+
 # Once a day, from 08:00 Dutch time: which model the power checks of the day
 # before used (METACHECK_LLM_FIRST_LOG, one line per check, llm_first.R), when
 # there were any. The log keeps the last 30 days; LAST_SUMMARY the date of the

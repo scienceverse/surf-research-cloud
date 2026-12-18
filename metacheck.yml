@@ -1200,6 +1200,16 @@
         group: shiny
         mode: "0700"
 
+    # What is wrong now, by short name, for a dashboard outside the server:
+    # nginx serves this file at /server-status.json (metacheck-nginx.conf.j2).
+    - name: Create the folder of the server watch's public status file
+      ansible.builtin.file:
+        path: /var/lib/metacheck-watch-public
+        state: directory
+        owner: shiny
+        group: shiny
+        mode: "0755"
+
     - name: Install the server watch service and timer
       ansible.builtin.copy:
         dest: "/etc/systemd/system/{{ item.name }}"
@@ -1221,6 +1231,7 @@
             Environment=METACHECK_API_LOCAL=http://127.0.0.1:{{ metacheck_api_port }}
             Environment=METACHECK_API_JOBS={{ metacheck_api_jobs_dir }}
             Environment=METACHECK_WATCH_STATE=/var/lib/metacheck-watch/state.json
+            Environment=METACHECK_WATCH_PUBLIC=/var/lib/metacheck-watch-public/status.json
             WorkingDirectory={{ metacheck_component_dir }}/api
             ExecStart=/usr/bin/Rscript {{ metacheck_component_dir }}/api/watch.R
             Nice=10

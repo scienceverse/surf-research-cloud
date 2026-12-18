@@ -537,6 +537,17 @@ means for visitors, and what to do.
   time, how many power checks of the day before used them and how many this
   server's own model, and why.
 
+For a dashboard outside the server (such as Uptime Kuma), the server watch also
+writes what is wrong now to `/var/lib/metacheck-watch-public/status.json`, which
+the website serves at `/server-status.json` (with the same login as the website;
+open to anyone when the app is public):
+`{"checked":"2026-12-18T06:15:00Z","problems":["grobid","disk"]}`. `problems`
+holds the short names the watch uses (`web`, `bibr`, `grobid`, `docx`, `llm`,
+`llm_first`, `disk`, `update`, `key_<service>`, `key_github_expiry`), without
+the messages; `checked` is the time of the last check, so a time more than 30
+minutes ago means the watch itself has stopped. The file does not exist until
+the watch has run once.
+
 The address is kept in `/etc/metacheck-discord-webhook` (root only) and written to
 the shiny user's `~/.Renviron`, so a later run with the default `keep` keeps it,
 and `none` removes it. Anyone who has the address can post to the channel, so pass
