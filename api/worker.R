@@ -58,6 +58,30 @@ REPORT_MARGIN_MINUTES <- 2
   max(0, min(most, left))
 }
 
+# The minutes metacheck may take to download the files of one repository,
+# and to read the data files of one paper (its options
+# metacheck.max_download_time and metacheck.max_read_time, metacheck 0.6.0.30
+# and later; an older metacheck does not read them): a fifth of the job's
+# limit each, and no more than metacheck's own 15 minutes. That is 6 minutes
+# for a job without a code run (limit 30 minutes) and 14 for one with (70).
+# metacheck's 15 and 15 would use up a job of 30 minutes, which is then
+# stopped and returns nothing; with these the checks go on with the files
+# they have, and the report names the files left out. NULL without a limit
+# (metacheck then keeps its own).
+CHECK_TIME_SHARE <- 1 / 5
+CHECK_TIME_MAX_MINUTES <- 15
+.check_minutes <- function() {
+  total <- suppressWarnings(as.numeric(Sys.getenv("METACHECK_JOB_TOTAL_MINUTES")))
+  if (is.na(total) || total <= 0) return(NULL)
+  min(CHECK_TIME_MAX_MINUTES, total * CHECK_TIME_SHARE)
+}
+.check_time_options <- function() {
+  minutes <- .check_minutes()
+  if (is.null(minutes)) return(invisible(NULL))
+  options(metacheck.max_download_time = minutes, metacheck.max_read_time = minutes)
+  invisible(minutes)
+}
+
 # What the child process printed when the report was not built: the lines
 # that say why (render_report_html() in metacheck's helpers.R and
 # render_checklist_html() catch the error and only print it), else its last
@@ -1090,6 +1114,7 @@ do_job <- function(job_dir, keys = list()) {
   job <- jsonlite::read_json(file.path(job_dir, "job.json"), simplifyVector = TRUE)
   input <- file.path(job_dir, job$input_file)
   .set_status(job_dir, status = "running", step = "starting", started = .now())
+  .check_time_options()
   tryCatch({
     if (job$kind == "repocheck") return(do_repocheck(job_dir, job))
     .setup_llm()

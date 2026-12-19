@@ -28,7 +28,9 @@ worker_env$`%||%` <- function(a, b) if (is.null(a)) b else a
 worker_env$.set_status <- function(...) invisible(NULL)
 for (e in parse("api/worker.R", keep.source = FALSE)) {
   if (is.call(e) && identical(e[[1]], as.name("<-")) && is.name(e[[2]]) &&
-      as.character(e[[2]]) %in% c(".clean_display_url", ".stage_repocheck_input")) {
+      as.character(e[[2]]) %in% c(".clean_display_url", ".stage_repocheck_input",
+                                   "CHECK_TIME_SHARE", "CHECK_TIME_MAX_MINUTES",
+                                   ".check_minutes", ".check_time_options")) {
     eval(e, envir = worker_env)
   }
 }
@@ -245,6 +247,35 @@ if (requireNamespace("metacheck", quietly = TRUE)) {
     stopifnot(grepl("https://osf.io/abcde/", chk_all, fixed = TRUE))
   }
 }
+
+# The time metacheck may take for downloading and for reading follows the
+# job's limit: a fifth of it, at most 15 minutes, and nothing without a limit
+local({
+  old_env <- Sys.getenv("METACHECK_JOB_TOTAL_MINUTES", unset = NA)
+  old_opt <- options(metacheck.max_download_time = NULL, metacheck.max_read_time = NULL)
+  on.exit({
+    if (is.na(old_env)) Sys.unsetenv("METACHECK_JOB_TOTAL_MINUTES") else
+      Sys.setenv(METACHECK_JOB_TOTAL_MINUTES = old_env)
+    options(old_opt)
+  })
+  Sys.setenv(METACHECK_JOB_TOTAL_MINUTES = "30")
+  stopifnot(identical(worker_env$.check_minutes(), 6))
+  Sys.setenv(METACHECK_JOB_TOTAL_MINUTES = "70")
+  stopifnot(identical(worker_env$.check_minutes(), 14))
+  Sys.setenv(METACHECK_JOB_TOTAL_MINUTES = "600")
+  stopifnot(identical(worker_env$.check_minutes(), 15))
+  worker_env$.check_time_options()
+  stopifnot(identical(getOption("metacheck.max_download_time"), 15),
+            identical(getOption("metacheck.max_read_time"), 15))
+  options(metacheck.max_download_time = NULL, metacheck.max_read_time = NULL)
+  for (bad in c("", "abc", "0")) {
+    Sys.setenv(METACHECK_JOB_TOTAL_MINUTES = bad)
+    stopifnot(is.null(worker_env$.check_minutes()))
+    worker_env$.check_time_options()
+    stopifnot(is.null(getOption("metacheck.max_download_time")),
+              is.null(getOption("metacheck.max_read_time")))
+  }
+})
 
 # Verify do_repocheck still restores wd before unlink
 worker_src <- paste(readLines("api/worker.R", warn = FALSE), collapse = "\n")
