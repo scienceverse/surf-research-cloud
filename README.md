@@ -279,7 +279,12 @@ of packages keep to that time too, and when the checks before it leave less than
 15 minutes, the code is not copied, installed or run at all; the report says so.
 The server itself stops a job only 10 minutes after its limit
 (`JOB_GRACE_MINUTES` in `api/api.R`, so at 70 minutes), because a job it stops
-returns nothing, not even the report on what did run. Packages the images lack are installed
+returns nothing, not even the report on what did run. Downloading the files of
+one repository, and reading the data files of one paper, may each take a fifth of
+the job's limit and at most 15 minutes (6 minutes without a code run, 14 with;
+`.check_minutes()` in `api/worker.R`, metacheck 0.6.0.30 and later): the checks
+then go on with the files they have, and the report names the files left out.
+Packages the images lack are installed
 first (`install_missing = TRUE`), in a container of their own: the only container
 with the network, running only the guard's own install script, for packages from
 CRAN (ready built, from Posit's package manager; a package CRAN no longer has comes
