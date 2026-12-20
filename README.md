@@ -814,6 +814,9 @@ describes, and `files_listed`, the number of files the repositories list), `none
 when kept. It never stops a job.
 `rocrate_name` gives the crate's name (such as the preprint's id; without it, the
 name of the uploaded file).
+The crate also describes the experimental tasks found in the trial-level data
+files (metacheck's `tasks`; 20 December 2026), and `rocrate` then also gives the
+number of `tasks`.
 Without `run_code=true` (20 December 2026, issue #63), the job runs the same
 chain of repository checks (`repo_check`, `code_check`, `data_check`,
 `codebook_check`, and `scale_check` when asked) without `reproducibility_check`:
@@ -832,6 +835,7 @@ in the layout of the report sites' own uploads:
 | File | What it is |
 |---|---|
 | `results.json.gz` | the job's result as JSON (also for `kind=report`), without the report page |
+| `report.html` | the report page, when the job built one (`kind=report`, or `kind=check` with `report=true`) |
 | `files.zip` | the downloaded files (`downloaded/`), and the folders the code ran in (`run/`) when it ran |
 | `code.jsonl.gz` | the code files of `downloaded/`, written by the database's `scripts/extract_code.py`, which the playbook installs beside the web interface |
 | `parts.rds`, `openscales/` | unpacked from the crate |
