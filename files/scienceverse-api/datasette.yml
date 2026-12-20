@@ -20,8 +20,14 @@ plugins:
     canned_queries: true
 # Every table can also be searched with ?_search= and filtered by its
 # columns; the queries below add the study each result belongs to. Their q is
-# split into words, and a result has every word (as ?_search= does); an empty
-# q finds nothing. At most max_returned_rows results ("truncated": true when
+# words, phrases in double quotation marks ("strongly agree"; one without its
+# closing mark runs to the end) and prefixes (anx*: words that start with
+# anx); a result has every word, phrase and prefix (as ?_search= does). A word
+# is letters and digits, so stroop finds stroop_RT and naming_stroop (the
+# database's indexes, scienceverse-database's build_api_db.py). An empty q
+# finds nothing. The steps: seg cuts q at the quotation marks (every second
+# piece a phrase), split cuts the rest at the spaces, and query puts each word
+# and phrase in quotation marks, with a word's closing * after them. At most max_returned_rows results ("truncated": true when
 # there are more).
 databases:
   scienceverse:
@@ -32,13 +38,22 @@ databases:
       search_studies:
         title: Search studies
         sql: |-
-          with recursive split(word, rest) as (
-            select '', trim(:q) || ' '
+          with recursive seg(i, s, rest) as (
+            select -1, '', coalesce(:q, '') || '"'
+            union all
+            select i + 1, substr(rest, 1, instr(rest, '"') - 1), substr(rest, instr(rest, '"') + 1)
+            from seg where rest <> ''
+          ), split(word, rest) as (
+            select '', coalesce((select group_concat(trim(s), ' ') from seg where i >= 0 and i % 2 = 0), '') || ' '
             union all
             select substr(rest, 1, instr(rest, ' ') - 1), ltrim(substr(rest, instr(rest, ' ') + 1))
             from split where rest <> ''
           ), query(m) as (
-            select group_concat('"' || replace(word, '"', '""') || '"', ' ') from split where word <> ''
+            select group_concat(t, ' ') from (
+              select '"' || trim(s) || '"' as t from seg where i % 2 = 1 and trim(s) <> ''
+              union all
+              select '"' || replace(rtrim(word, '*'), '"', '""') || '"' || case when word like '%*' then '*' else '' end
+              from split where rtrim(word, '*') <> '')
           )
           select s.study_id, s.title, s.authors, s.doi, s.source_label, s.date_published,
             s.n_files, s.n_variables, s.n_scales, s.site_url
@@ -48,13 +63,22 @@ databases:
       search_variables:
         title: Search variables (name, label, question, value codes)
         sql: |-
-          with recursive split(word, rest) as (
-            select '', trim(:q) || ' '
+          with recursive seg(i, s, rest) as (
+            select -1, '', coalesce(:q, '') || '"'
+            union all
+            select i + 1, substr(rest, 1, instr(rest, '"') - 1), substr(rest, instr(rest, '"') + 1)
+            from seg where rest <> ''
+          ), split(word, rest) as (
+            select '', coalesce((select group_concat(trim(s), ' ') from seg where i >= 0 and i % 2 = 0), '') || ' '
             union all
             select substr(rest, 1, instr(rest, ' ') - 1), ltrim(substr(rest, instr(rest, ' ') + 1))
             from split where rest <> ''
           ), query(m) as (
-            select group_concat('"' || replace(word, '"', '""') || '"', ' ') from split where word <> ''
+            select group_concat(t, ' ') from (
+              select '"' || trim(s) || '"' as t from seg where i % 2 = 1 and trim(s) <> ''
+              union all
+              select '"' || replace(rtrim(word, '*'), '"', '""') || '"' || case when word like '%*' then '*' else '' end
+              from split where rtrim(word, '*') <> '')
           )
           select v.variable_id, v.name, v.label, v.question, v.level, v.value_codes,
             v.scale_id, v.file_name, v.study_id, s.title as study_title
@@ -66,13 +90,22 @@ databases:
       search_scales:
         title: Search scales (name, instrument, items, answers)
         sql: |-
-          with recursive split(word, rest) as (
-            select '', trim(:q) || ' '
+          with recursive seg(i, s, rest) as (
+            select -1, '', coalesce(:q, '') || '"'
+            union all
+            select i + 1, substr(rest, 1, instr(rest, '"') - 1), substr(rest, instr(rest, '"') + 1)
+            from seg where rest <> ''
+          ), split(word, rest) as (
+            select '', coalesce((select group_concat(trim(s), ' ') from seg where i >= 0 and i % 2 = 0), '') || ' '
             union all
             select substr(rest, 1, instr(rest, ' ') - 1), ltrim(substr(rest, instr(rest, ' ') + 1))
             from split where rest <> ''
           ), query(m) as (
-            select group_concat('"' || replace(word, '"', '""') || '"', ' ') from split where word <> ''
+            select group_concat(t, ' ') from (
+              select '"' || trim(s) || '"' as t from seg where i % 2 = 1 and trim(s) <> ''
+              union all
+              select '"' || replace(rtrim(word, '*'), '"', '""') || '"' || case when word like '%*' then '*' else '' end
+              from split where rtrim(word, '*') <> '')
           )
           select c.scale_id, c.name, c.instrument, c.abbreviation, c.n_items, c.items,
             c.alpha, c.data_file, c.study_id, s.title as study_title
@@ -84,13 +117,22 @@ databases:
       search_code:
         title: Search code files (their text)
         sql: |-
-          with recursive split(word, rest) as (
-            select '', trim(:q) || ' '
+          with recursive seg(i, s, rest) as (
+            select -1, '', coalesce(:q, '') || '"'
+            union all
+            select i + 1, substr(rest, 1, instr(rest, '"') - 1), substr(rest, instr(rest, '"') + 1)
+            from seg where rest <> ''
+          ), split(word, rest) as (
+            select '', coalesce((select group_concat(trim(s), ' ') from seg where i >= 0 and i % 2 = 0), '') || ' '
             union all
             select substr(rest, 1, instr(rest, ' ') - 1), ltrim(substr(rest, instr(rest, ' ') + 1))
             from split where rest <> ''
           ), query(m) as (
-            select group_concat('"' || replace(word, '"', '""') || '"', ' ') from split where word <> ''
+            select group_concat(t, ' ') from (
+              select '"' || trim(s) || '"' as t from seg where i % 2 = 1 and trim(s) <> ''
+              union all
+              select '"' || replace(rtrim(word, '*'), '"', '""') || '"' || case when word like '%*' then '*' else '' end
+              from split where rtrim(word, '*') <> '')
           )
           select cf.code_file_id, cf.path, cf.language, cf.size, cf.study_id,
             s.title as study_title, t.code_text_id
@@ -103,13 +145,22 @@ databases:
       search_references:
         title: Search cited works (title, authors, journal, DOI)
         sql: |-
-          with recursive split(word, rest) as (
-            select '', trim(:q) || ' '
+          with recursive seg(i, s, rest) as (
+            select -1, '', coalesce(:q, '') || '"'
+            union all
+            select i + 1, substr(rest, 1, instr(rest, '"') - 1), substr(rest, instr(rest, '"') + 1)
+            from seg where rest <> ''
+          ), split(word, rest) as (
+            select '', coalesce((select group_concat(trim(s), ' ') from seg where i >= 0 and i % 2 = 0), '') || ' '
             union all
             select substr(rest, 1, instr(rest, ' ') - 1), ltrim(substr(rest, instr(rest, ' ') + 1))
             from split where rest <> ''
           ), query(m) as (
-            select group_concat('"' || replace(word, '"', '""') || '"', ' ') from split where word <> ''
+            select group_concat(t, ' ') from (
+              select '"' || trim(s) || '"' as t from seg where i % 2 = 1 and trim(s) <> ''
+              union all
+              select '"' || replace(rtrim(word, '*'), '"', '""') || '"' || case when word like '%*' then '*' else '' end
+              from split where rtrim(word, '*') <> '')
           )
           select w.work_id, w.title, w.authors, w.year, w.journal, w.doi, w.n_studies
           from works_fts f join works w on w.work_id = f.rowid
