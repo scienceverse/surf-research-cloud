@@ -56,6 +56,10 @@ MAX_WORKERS <- as.integer(Sys.getenv("METACHECK_API_WORKERS", "2"))
 MAX_WAITING <- 20L                  # queued jobs; more are refused (HTTP 503)
 RESULT_KEEP_MINUTES <- as.numeric(Sys.getenv("METACHECK_API_KEEP_MINUTES", "60"))
 JOB_TIMEOUT_MINUTES <- 30
+# A job with database=true (a paper of a corpus run, stored in the Scienceverse
+# Database, issue #63): deposits with thousands of files took 23 to 93 minutes
+# in the Psychological Science run (metacheck #908).
+DATABASE_TIMEOUT_MINUTES <- 150
 # While this file exists, no queued job is started: new jobs are still taken
 # and wait, running ones finish. metacheck-auto-update makes it before an
 # update and removes it when done, so an update does not have to wait for a
@@ -256,10 +260,17 @@ running <- new.env()          # job id -> callr process
     tmp <- file.path(SANDBOX_ROOT, id, "tmp")
     dir.create(tmp, recursive = TRUE, mode = "0700")
     # METACHECK_JOB_LIMIT_MINUTES: the worker ends the code run in time for the
-    # report (worker.R, .code_deadline())
+    # report (worker.R, .code_deadline()); 140 for a job with database
     env <- c(env, TMPDIR = tmp, METACHECK_JOB_ID = id,
-             METACHECK_JOB_LIMIT_MINUTES = SANDBOX_TIMEOUT_MINUTES,
+             METACHECK_JOB_LIMIT_MINUTES = .job_timeout(id) - JOB_GRACE_MINUTES,
              if (!SANDBOX_PROCESS) c(PATH = paste(SANDBOX_BIN, Sys.getenv("PATH"), sep = ":")))
+  } else if (isTRUE(job$rocrate) && SANDBOX_ON) {
+    # rocrate without run_code: the downloads (up to 3 GB) go on the sandbox
+    # file system too, whose folder for the job is deleted when the job ends,
+    # also when it was stopped (.sandbox_cleanup())
+    tmp <- file.path(SANDBOX_ROOT, id, "tmp")
+    dir.create(tmp, recursive = TRUE, mode = "0700")
+    env <- c(env, TMPDIR = tmp)
   }
   running[[id]] <- callr::r_bg(
     function(api_dir, job_dir, keys) {
@@ -369,8 +380,13 @@ running <- new.env()          # job id -> callr process
   if (nzchar(doing) && doing != "starting") paste0(" Its last step was: ", doing, ".") else ""
 }
 
+# A job with rocrate but without run_code downloads the paper's repositories
+# as one that runs code does, so it gets the same limit.
 .job_timeout <- function(id) {
-  if (isTRUE(.read_job(id)$run_code)) SANDBOX_TIMEOUT_MINUTES + JOB_GRACE_MINUTES else JOB_TIMEOUT_MINUTES
+  job <- .read_job(id)
+  if (isTRUE(job$database)) DATABASE_TIMEOUT_MINUTES
+  else if (isTRUE(job$run_code) || isTRUE(job$rocrate)) SANDBOX_TIMEOUT_MINUTES + JOB_GRACE_MINUTES
+  else JOB_TIMEOUT_MINUTES
 }
 
 .read_job <- function(id) {
@@ -581,6 +597,29 @@ later::later(.scheduler, 1)
 
 .parse_flag <- function(x) tolower(trimws(x %||% "false")) %in% c("true", "1", "yes")
 
+# database=true (issue #63): where on pCloud the job is stored, as
+# <database_site>/<database_id>. The site is a source folder such as openmind
+# or collabra (letters, digits and _); the id the study's folder (letters,
+# digits, ".", "_" and "-", at most 100, not only dots), by default
+# rocrate_name. Only for a paper (report or check). NULL without database.
+.parse_database <- function(fields, kind) {
+  if (!.parse_flag(fields$database)) return(NULL)
+  if (!kind %in% c("report", "check")) {
+    stop("database=true stores the check of a paper (kind=report or kind=check).", call. = FALSE)
+  }
+  site <- trimws(fields$database_site %||% "")
+  if (!grepl("^[A-Za-z0-9_]{1,50}$", site)) {
+    stop("database=true needs database_site: the source folder, such as openmind (letters, digits and _ only).",
+         call. = FALSE)
+  }
+  id <- trimws(fields$database_id %||% fields$rocrate_name %||% "")
+  if (!grepl("^[A-Za-z0-9._-]{1,100}$", id) || grepl("^[.]+$", id)) {
+    stop("database=true needs database_id (or rocrate_name): the study's folder (letters, digits, \".\", \"_\" and \"-\", at most 100).",
+         call. = FALSE)
+  }
+  list(site = site, id = id)
+}
+
 # The report's layout (field `report_type`): "checklist" (every check sorted
 # by its result: to fix, to improve, ..., with what was found and what to do)
 # or the default ("" = the brief report for a repository check, the full
@@ -708,6 +747,7 @@ later::later(.scheduler, 1)
   }
   report_type <- .parse_report_type(up$fields$report_type)
   input_source <- .parse_input_source(up$fields$input_source)
+  database <- .parse_database(up$fields, kind)
   modules <- if (kind == "convert") character(0)
              else if (kind == "repocheck") .parse_installed_module(up$fields$modules)
              else .parse_modules(up$fields$modules)
@@ -753,21 +793,29 @@ later::later(.scheduler, 1)
                             visitor = .visitor_code(req),
                             report = .parse_flag(up$fields$report),
                             paper = .parse_flag(up$fields$paper),
-                            # with run_code: keep what the modules downloaded and the
-                            # folders the code ran in, as files.zip (worker.R,
+                            # with run_code or rocrate: keep what the modules downloaded and
+                            # the folders the code ran in, as files.zip (worker.R,
                             # .zip_job_files()), served by GET /jobs/<id>/files
-                            keep_files = .parse_flag(up$fields$keep_files),
-                            # with run_code: describe the files of the paper's
-                            # repositories in an RO-Crate, as rocrate.zip (worker.R,
-                            # .write_rocrate()), served by GET /jobs/<id>/rocrate
-                            rocrate = .parse_flag(up$fields$rocrate),
+                            keep_files = .parse_flag(up$fields$keep_files) || !is.null(database),
+                            # describe the files of the paper's repositories in an
+                            # RO-Crate, as rocrate.zip (worker.R, .write_rocrate()),
+                            # served by GET /jobs/<id>/rocrate; without run_code the
+                            # repository checks run without the code run
+                            rocrate = (kind %in% c("report", "check") && .parse_flag(up$fields$rocrate)) ||
+                              !is.null(database),
                             # the crate's name (letters, digits, ".", "_" and "-", at most
                             # 100); without it, the name of the uploaded file
                             rocrate_name = if (grepl("^[A-Za-z0-9._-]{1,100}$", up$fields$rocrate_name %||% ""))
                               up$fields$rocrate_name,
                             # files.zip of an earlier check, saved as input.downloaded.zip (removed
                             # with the other input files when the job ends or fails)
-                            downloaded = !is.null(up$downloaded)),
+                            downloaded = !is.null(up$downloaded),
+                            # store the crate, the files and the result in the
+                            # Scienceverse Database on pCloud (worker.R,
+                            # .store_in_database()); implies rocrate and keep_files
+                            database = !is.null(database),
+                            database_site = database$site,
+                            database_id = database$id),
                        file.path(.job_dir(id), "job.json"), auto_unbox = TRUE)
   keys <- .parse_keys(up$fields)
   if (length(keys)) assign(id, keys, envir = job_keys)
@@ -824,7 +872,10 @@ later::later(.scheduler, 1)
     # a job with rocrate: "kept" (with its size and the numbers of files and
     # scales described), "none" or "failed"
     rocrate = st$rocrate,
-    rocrate_url = if (identical(st$rocrate$status, "kept")) paste0(base, "/jobs/", id, "/rocrate")
+    rocrate_url = if (identical(st$rocrate$status, "kept")) paste0(base, "/jobs/", id, "/rocrate"),
+    # a job with database: "stored" (with the files stored), "failed" or
+    # "skipped", and the folder on pCloud (worker.R, .store_in_database())
+    database = st$database
   ))
 }
 
@@ -991,9 +1042,12 @@ function() {
 #* @param paper "true" to include the paper as converted (bibr JSON: its full text, sections, references, tables, ...) in a check result, as `paper` (optional, default false)
 #* @param report_type "checklist" for the checklist report (every check sorted by its result: to fix, to improve, ...) instead of the full (paper) or brief (repository) report
 #* @param crossref "true" to let bibr complete the references through Crossref, which sends the paper's reference list to Crossref (optional, default false)
-#* @param keep_files report and check with run_code: "true" to keep the files the checks downloaded from the paper's repositories and the folders the code ran in (with the files it made), as a .zip at GET /jobs/<id>/files (at most 1 GB; kept one hour, like the result)
-#* @param rocrate report and check with run_code: "true" to describe the files of the paper's repositories in an RO-Crate (with the variables of the data files and the scales in them), as a .zip at GET /jobs/<id>/rocrate (default false)
+#* @param keep_files report and check with run_code or rocrate: "true" to keep the files the checks downloaded from the paper's repositories and the folders the code ran in (with the files it made), as a .zip at GET /jobs/<id>/files (at most 1 GB; kept one hour, like the result)
+#* @param rocrate report and check: "true" to describe the files of the paper's repositories in an RO-Crate (with the variables of the data files and the scales in them), as a .zip at GET /jobs/<id>/rocrate (default false). Without run_code, the paper's repositories are downloaded and checked, but their code is not run
 #* @param rocrate_name with rocrate: the name the RO-Crate gives the set of files, such as the preprint's id (letters, digits, ".", "_" and "-"; default: the name of the uploaded file)
+#* @param database report and check: "true" to store the RO-Crate, the downloaded files, their code and the result in the Scienceverse Database's folder on pCloud (default false; for the database's own corpus runs). Implies rocrate and keep_files; the job may take up to 150 minutes
+#* @param database_site with database: the source folder, such as openmind (letters, digits and _)
+#* @param database_id with database: the study's folder (letters, digits, ".", "_" and "-"; default: rocrate_name)
 #* @param downloaded:file report and check: the files.zip of an earlier check with keep_files (optional); the files in its downloaded/ folder are used instead of fetching them from the repositories again, and files not in it are fetched as usual. The whole request is at most 500 MB
 #* @param run_code repocheck: "false" to skip running the repository's R and Python code in the sandbox (default true where the server offers it; see GET /health); with an installed module, "true" to have the module run the code in the sandbox (default false). report and check: "true" to also fetch the repository the paper links to, run its code in the sandbox and compare the results with the paper (default false)
 #* @param key_github your own GitHub key (optional), used for this job only instead of the server's key; see key_problems in GET /health
