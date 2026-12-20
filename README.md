@@ -2246,7 +2246,12 @@ https://<workspace>/scienceverse-api/scienceverse/-/query.json?sql=select+count(
   Pages hold 100 rows; `next_url` gives the next.
 - `search_studies`, `search_variables`, `search_scales`, `search_code` and
   `search_references` (`files/scienceverse-api/datasette.yml`) search with `?q=` and add the
-  study each result belongs to; a result has every word of `q`; an empty `q` finds nothing.
+  study each result belongs to. `q` is words, phrases in double quotation marks
+  (`"strongly agree"`; one without its closing mark runs to the end) and prefixes (`anx*`,
+  words that start with `anx`); a result has every word, phrase and prefix; an empty `q`
+  finds nothing. A word is letters and digits, so `stroop` also finds `stroop_RT` and
+  `naming_stroop` (the rule of the database's indexes since scienceverse-database's issue
+  #7; before it, `_` was part of a word).
 - Read-only SQL is allowed (`/scienceverse/-/query.json?sql=`); a query is stopped after 5
   seconds, and at most 1000 rows are returned (`"truncated": true` when there are more).
   `_extra=columns` adds the column names to an answer (needed when it has no rows).
