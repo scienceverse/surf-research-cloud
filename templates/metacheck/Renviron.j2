@@ -89,8 +89,9 @@ GROQ_API_KEY={{ metacheck_groq_api_key }}
 METACHECK_STATE_DIR=/var/lib/metacheck-state
 {% if metacheck_repository_key_values | length > 0 %}
 
-# API keys for the data repositories and OpenAlex (metacheck_github_pat, ...;
-# kept in /etc/metacheck-keys, root only).
+# API keys for the data repositories and OpenAlex (metacheck_github_pat, ...),
+# and the pCloud key of jobs with database=true (metacheck_pcloud_token,
+# metacheck_pcloud_host); kept in /etc/metacheck-keys, root only.
 {% for env, value in metacheck_repository_key_values | dictsort %}
 {{ env }}={{ value }}
 {% endfor %}

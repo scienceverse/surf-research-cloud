@@ -67,16 +67,20 @@ REPORT_MARGIN_MINUTES <- 2
 # metacheck's 15 and 15 would use up a job of 30 minutes, which is then
 # stopped and returns nothing; with these the checks go on with the files
 # they have, and the report names the files left out. NULL without a limit
-# (metacheck then keeps its own).
+# (metacheck then keeps its own). A job with `database` (limit 150 minutes,
+# api.R) is not held to the 15 minutes: it gets its fifth, 30 minutes, since
+# its longer limit is there for deposits whose files take long to download
+# (23 to 93 minutes in the Psychological Science run, metacheck #908), and
+# its crate should describe them all.
 CHECK_TIME_SHARE <- 1 / 5
 CHECK_TIME_MAX_MINUTES <- 15
-.check_minutes <- function() {
+.check_minutes <- function(database = FALSE) {
   total <- suppressWarnings(as.numeric(Sys.getenv("METACHECK_JOB_TOTAL_MINUTES")))
   if (is.na(total) || total <= 0) return(NULL)
-  min(CHECK_TIME_MAX_MINUTES, total * CHECK_TIME_SHARE)
+  if (isTRUE(database)) total * CHECK_TIME_SHARE else min(CHECK_TIME_MAX_MINUTES, total * CHECK_TIME_SHARE)
 }
-.check_time_options <- function() {
-  minutes <- .check_minutes()
+.check_time_options <- function(database = FALSE) {
+  minutes <- .check_minutes(database)
   if (is.null(minutes)) return(invisible(NULL))
   options(metacheck.max_download_time = minutes, metacheck.max_read_time = minutes)
   invisible(minutes)
@@ -701,22 +705,31 @@ do_repocheck <- function(job_dir, job) {
 # codebook_check then runs with extract_scales (and scale_report = FALSE, so
 # its report stays as it is), also when it was not asked for; its result is
 # then left out of the job's results. `name` is the crate's name.
-.run_paper_code <- function(paper, modules, job_dir, keep_files = FALSE, rocrate = FALSE, name = NULL) {
+#
+# `run = FALSE` (a job with rocrate but without run_code, issue #63): the same
+# chain without reproducibility_check, so the paper's repositories are
+# downloaded and checked and the crate is written, but no code runs and the
+# sandbox is not used; files.zip then holds only downloaded/. The corpus runs
+# for the Scienceverse Database work this way: running the code is slow, and
+# the crate does not need it.
+.run_paper_code <- function(paper, modules, job_dir, keep_files = FALSE, rocrate = FALSE, name = NULL,
+                            run = TRUE) {
   rc <- .repocheck_env()
   codebook_asked <- "codebook_check" %in% modules
   scales_asked <- "scale_check" %in% modules
   with_scales <- scales_asked || isTRUE(rocrate)
   chain <- c("repo_check", "code_check", "data_check",
              if (codebook_asked || with_scales) "codebook_check",
-             if (scales_asked) "scale_check", "reproducibility_check")
+             if (scales_asked) "scale_check", if (run) "reproducibility_check")
   modules <- c(setdiff(modules, chain), chain)
   fetch <- rc$download_args
-  args <- list(
-    code_check = fetch, data_check = fetch,
-    reproducibility_check = c(list(
+  args <- list(code_check = fetch, data_check = fetch)
+  if (run) {
+    args$reproducibility_check <- c(list(
       execute = TRUE, sandbox = .code_sandbox(), install_missing = TRUE,
       docker_use_declared_version = FALSE, timeout = 300, local_only = FALSE,
-      keep_sandbox = isTRUE(keep_files)), fetch))
+      keep_sandbox = isTRUE(keep_files)), fetch)
+  }
   if (with_scales) {
     args$codebook_check <- list(extract_scales = TRUE)
     # (an older metacheck's codebook_check reports the scales itself)
@@ -724,18 +737,22 @@ do_repocheck <- function(job_dir, job) {
       args$codebook_check$scale_report <- FALSE
   }
   if (isTRUE(keep_files)) on.exit(.zip_job_files(job_dir), add = TRUE)
-  deadline <- .code_deadline(job_dir)
-  if (!is.null(deadline)) args$reproducibility_check$total_timeout <- deadline
+  if (run) {
+    deadline <- .code_deadline(job_dir)
+    if (!is.null(deadline)) args$reproducibility_check$total_timeout <- deadline
+  }
   progress <- file.path(job_dir, "progress.txt")
   on.exit(unlink(c(progress, file.path(job_dir, "cache")), recursive = TRUE), add = TRUE)
   options(shiny_progress_file = progress,
           metacheck.repo_cache.dir = file.path(job_dir, "cache"))
-  .sandbox_options()
-  Sys.umask("000")   # see do_repocheck(): the sandbox's user writes into these folders
+  if (run) {
+    .sandbox_options()
+    Sys.umask("000")   # see do_repocheck(): the sandbox's user writes into these folders
+  }
   labels <- vapply(modules, function(m) {
     tryCatch(metacheck::module_info(m)$title, error = function(e) m) %||% m
   }, character(1))
-  labels["reproducibility_check"] <- "Running the code of the paper's repository in the sandbox"
+  if (run) labels["reproducibility_check"] <- "Running the code of the paper's repository in the sandbox"
   rc$use_shiny_progress()
   rc$shiny_progress_modules(stats::setNames(labels, modules), from = 0.1, to = 0.9)
   full <- metacheck::report_module_run(paper, modules, args)
@@ -757,8 +774,7 @@ do_repocheck <- function(job_dir, job) {
 # folder of downloads, which is why this comes before .zip_job_files(). The
 # result goes in status.json as `rocrate`: "kept" (with its size, the numbers
 # of files and scales the crate describes, and `files_listed`, the number of
-# files the repositories list), "none" (the paper links to no files; or, set
-# by do_job(), the job did not run with run_code, with the `reason`) or
+# files the repositories list), "none" (the paper links to no files) or
 # "failed". Never stops the job: the report does not depend on it.
 ROCRATE_ZIP_SECONDS <- 60
 .write_rocrate <- function(full, paper, job_dir, name = NULL) {
@@ -1107,6 +1123,159 @@ render_checklist_html <- function(module_output, paper) {
 
 # `keys`: the sender's own API keys (api.R, .parse_keys()), used for this job
 # only, in place of the server's keys
+# The result of a check as JSON text (result.json, and results.json.gz of a job
+# with `database`).
+.result_json <- function(out) {
+  jsonlite::toJSON(out, auto_unbox = TRUE, null = "null", na = "null", digits = NA,
+                   json_verbatim = TRUE)
+}
+
+# ---- Storing a job in the Scienceverse Database (database=true, issue #63) ----
+# A job sent with database=true (api.R: only by whoever runs a corpus through
+# this server; off by default) puts what it made in
+# PCLOUD_ROOT/<database_site>/<database_id>/ on pCloud, the folder the
+# Scienceverse Database's nightly build reads (scienceverse/scienceverse-
+# database, scripts/build_index.py), in the layout the report sites' own
+# uploads have (psyarxiv_metacheck, scripts/update.py):
+#   results.json.gz         the job's result as JSON, without the report page
+#   files.zip               what the checks downloaded (downloaded/), and the
+#                           folders the code ran in (run/) when it ran
+#   code.jsonl.gz           the code files of downloaded/, written by
+#                           scienceverse-database's scripts/extract_code.py,
+#                           which the playbook installs beside this file
+#   parts.rds, openscales/  unpacked from rocrate.zip
+#   ro-crate-metadata.json  last, so a folder with a crate is a whole study
+# A file pCloud already has is replaced (pCloud keeps the old one as a
+# revision); the openscales/ folder of an earlier crate is first removed (to
+# pCloud's trash), because the build reads every scale in it, also scales the
+# new crate no longer has. With the server secrets PCLOUD_TOKEN and
+# PCLOUD_HOST (metacheck_pcloud_token, metacheck_pcloud_host); without them
+# nothing is stored. The token is sent in the address, which is never written
+# anywhere. The result goes in status.json as `database`: "stored" (with the
+# files stored, and `code_error` when code.jsonl.gz could not be written),
+# "failed" (with the error) or "skipped" (no credentials), each with the
+# folder. Never stops the job: the result does not depend on it.
+PCLOUD_ROOT <- "/metacheck_downloads"
+PCLOUD_UPLOAD_SECONDS <- 1800       # one file; files.zip can be 1 GB
+EXTRACT_CODE_SECONDS <- 600
+.pcloud_on <- function() nzchar(Sys.getenv("PCLOUD_TOKEN")) && nzchar(Sys.getenv("PCLOUD_HOST"))
+
+# One call of pCloud's API; its answer, or an error with pCloud's code and
+# message ("<method>: pCloud answered 2005 Directory does not exist."). With
+# `file`, the file is sent as uploadfile reads it, under the name `name`.
+.pcloud_call <- function(method, params = list(), file = NULL, name = NULL, timeout = 120) {
+  token <- Sys.getenv("PCLOUD_TOKEN")
+  hide <- function(x) gsub(token, "<token>", x, fixed = TRUE)
+  req <- httr2::request(paste0("https://", Sys.getenv("PCLOUD_HOST"), "/", method)) |>
+    httr2::req_url_query(!!!params, access_token = token) |>
+    httr2::req_headers(`User-Agent` = "metacheck SURF Research Cloud server (scienceverse/surf-research-cloud)") |>
+    httr2::req_timeout(timeout) |>
+    httr2::req_error(is_error = function(resp) FALSE)
+  if (!is.null(file)) {
+    req <- httr2::req_body_multipart(req, file = curl::form_file(file, type = "application/octet-stream",
+                                                                 name = name %||% basename(file)))
+  }
+  resp <- tryCatch(httr2::req_perform(req),
+                   error = function(e) stop(method, ": ", hide(conditionMessage(e)), call. = FALSE))
+  res <- tryCatch(httr2::resp_body_json(resp), error = function(e) NULL)
+  if (is.null(res)) stop(method, ": pCloud answered HTTP ", httr2::resp_status(resp), call. = FALSE)
+  if (!identical(as.integer(res$result %||% -1L), 0L)) {
+    stop(method, ": pCloud answered ", res$result, " ", hide(res$error %||% ""), call. = FALSE)
+  }
+  res
+}
+
+# A folder and the folders above it under PCLOUD_ROOT (createfolderifnotexists
+# makes one level at a time).
+.pcloud_folder <- function(path) {
+  parts <- strsplit(sub("^/", "", path), "/", fixed = TRUE)[[1]]
+  for (i in seq_along(parts)) {
+    .pcloud_call("createfolderifnotexists", list(path = paste0("/", paste(parts[1:i], collapse = "/"))))
+  }
+  invisible(path)
+}
+
+.store_in_database <- function(job_dir, job, out) {
+  folder <- paste0(PCLOUD_ROOT, "/", job$database_site, "/", job$database_id)
+  stage <- file.path(tempdir(), "database")
+  on.exit(unlink(stage, recursive = TRUE), add = TRUE)
+  info <- if (!.pcloud_on()) {
+    list(status = "skipped", folder = folder, error = "no pCloud credentials")
+  } else tryCatch({
+    .set_status(job_dir, step = "storing the results in the Scienceverse Database")
+    dir.create(stage, showWarnings = FALSE)
+    # the result, without the report page
+    res <- out
+    res$report_html <- NULL
+    results <- file.path(stage, "results.json.gz")
+    con <- gzfile(results, "w", encoding = "UTF-8")
+    writeLines(.result_json(res), con, useBytes = TRUE)
+    close(con)
+    # the crate, unpacked
+    crate <- file.path(stage, "crate")
+    rocrate <- file.path(job_dir, "rocrate.zip")
+    if (file.exists(rocrate)) utils::unzip(rocrate, exdir = crate)
+    # the code of the downloaded files
+    files_zip <- file.path(job_dir, "files.zip")
+    code <- file.path(stage, "code.jsonl.gz")
+    code_error <- NULL
+    if (file.exists(files_zip)) {
+      script <- Sys.getenv("METACHECK_EXTRACT_CODE", "extract_code.py")
+      if (!file.exists(script)) {
+        code_error <- "extract_code.py is not installed on this server"
+      } else {
+        r <- processx::run("python3", c("-I", script, "--zip", files_zip, "--out", code, "--prefix", "downloaded/"),
+                           error_on_status = FALSE, timeout = EXTRACT_CODE_SECONDS)
+        if (r$status != 0 || !file.exists(code)) {
+          code_error <- utils::tail(c("extract_code.py failed", strsplit(trimws(r$stderr), "\n")[[1]]), 1)
+          unlink(code)
+        }
+      }
+    }
+    osd <- if (dir.exists(file.path(crate, "openscales"))) {
+      list.files(file.path(crate, "openscales"), recursive = TRUE)
+    } else character(0)
+    crate_files <- intersect(c("parts.rds", "ro-crate-metadata.json"), list.files(crate))
+    # three tries, 30 seconds apart, as the report sites' uploads
+    stored <- NULL
+    for (attempt in 1:3) {
+      done <- tryCatch({
+        stored <- character(0)
+        up <- function(path, to = folder, name = basename(path)) {
+          .pcloud_call("uploadfile", list(path = to, nopartial = 1), file = path, name = name,
+                       timeout = PCLOUD_UPLOAD_SECONDS)
+          stored <<- c(stored, sub(paste0("^", folder, "/?"), "", paste0(to, "/", name)))
+        }
+        .pcloud_folder(folder)
+        up(results)
+        if (file.exists(files_zip)) up(files_zip)
+        if (file.exists(code)) up(code)
+        if ("parts.rds" %in% crate_files) up(file.path(crate, "parts.rds"))
+        if ("ro-crate-metadata.json" %in% crate_files) {
+          tryCatch(.pcloud_call("deletefolderrecursive", list(path = paste0(folder, "/openscales"))),
+                   error = function(e) if (!grepl("answered 2005 ", conditionMessage(e))) stop(e))
+          for (f in osd) {
+            to <- paste0(folder, "/openscales", if (dirname(f) != ".") paste0("/", dirname(f)))
+            .pcloud_folder(to)
+            up(file.path(crate, "openscales", f), to = to)
+          }
+          up(file.path(crate, "ro-crate-metadata.json"))
+        }
+        TRUE
+      }, error = function(e) {
+        if (attempt == 3) stop(e)
+        message("storing in the database, try ", attempt, ": ", conditionMessage(e))
+        Sys.sleep(30)
+        FALSE
+      })
+      if (done) break
+    }
+    Filter(Negate(is.null), list(status = "stored", folder = folder, files = as.list(stored), code_error = code_error))
+  }, error = function(e) list(status = "failed", folder = folder, error = conditionMessage(e)))
+  .set_status(job_dir, database = info)
+  invisible(info)
+}
+
 do_job <- function(job_dir, keys = list()) {
   if (exists("api_keys_use", envir = asNamespace("metacheck"))) {
     metacheck::api_keys_use(keys, shared = !.local())
@@ -1114,7 +1283,7 @@ do_job <- function(job_dir, keys = list()) {
   job <- jsonlite::read_json(file.path(job_dir, "job.json"), simplifyVector = TRUE)
   input <- file.path(job_dir, job$input_file)
   .set_status(job_dir, status = "running", step = "starting", started = .now())
-  .check_time_options()
+  .check_time_options(database = isTRUE(job$database))
   tryCatch({
     if (job$kind == "repocheck") return(do_repocheck(job_dir, job))
     .setup_llm()
@@ -1215,13 +1384,13 @@ do_job <- function(job_dir, keys = list()) {
     downloaded <- .use_downloaded(job_dir)
     modules <- unlist(job$modules)
     full <- list()
-    # the RO-Crate is written from the chain of checks that run_code runs
-    if (isTRUE(job$rocrate) && !isTRUE(job$run_code)) {
-      .set_status(job_dir, rocrate = list(status = "none", reason = "an RO-Crate is written only with run_code=true"))
-    }
-    if (isTRUE(job$run_code)) {
+    # the RO-Crate is written from the chain of repository checks: with
+    # run_code the chain also runs the code; without it (rocrate alone) it
+    # stops before reproducibility_check
+    if (isTRUE(job$run_code) || isTRUE(job$rocrate)) {
       full <- .run_paper_code(paper, modules, job_dir, keep_files = isTRUE(job$keep_files),
-                              rocrate = isTRUE(job$rocrate), name = job$rocrate_name %||% job$name)
+                              rocrate = isTRUE(job$rocrate), name = job$rocrate_name %||% job$name,
+                              run = isTRUE(job$run_code))
       modules <- character(0)          # all ran in the chain above
     }
     if (length(modules)) {
@@ -1272,10 +1441,11 @@ do_job <- function(job_dir, keys = list()) {
       }
       if (nzchar(html)) html <- .add_converter_note(html, converter)
     }
-    if (job$kind == "report") {
-      writeLines(html, file.path(job_dir, "result.html"), useBytes = TRUE)
-      type <- "text/html; charset=utf-8"
-    } else {
+    # the result as JSON: the result of a check, and for a job with
+    # `database` also of a report (stored as results.json.gz, without the
+    # report page)
+    out <- NULL
+    if (job$kind != "report" || isTRUE(job$database)) {
       # each module's output, with the fields metacheck's checklist report
       # also reads (report-checklist.R: checks, checklist_section, intro, and
       # repo_check's naming_issues and useless_files for the file tree), so a
@@ -1332,11 +1502,17 @@ do_job <- function(job_dir, keys = list()) {
       # what became of the earlier downloaded files the job brought, if any
       if (!is.null(downloaded)) out$downloaded <- downloaded
       if (!is.null(paper_json)) out$paper <- structure(paper_json, class = "json")
-      writeLines(jsonlite::toJSON(out, auto_unbox = TRUE, null = "null", na = "null", digits = NA,
-                                  json_verbatim = TRUE),
-                 file.path(job_dir, "result.json"), useBytes = TRUE)
+    }
+    if (job$kind == "report") {
+      writeLines(html, file.path(job_dir, "result.html"), useBytes = TRUE)
+      type <- "text/html; charset=utf-8"
+    } else {
+      writeLines(.result_json(out), file.path(job_dir, "result.json"), useBytes = TRUE)
       type <- "application/json"
     }
+    # 5. a job with `database`: the crate, the files and the result on pCloud,
+    # before the job is done, so its status says what was stored
+    if (isTRUE(job$database)) .store_in_database(job_dir, job, out)
     unlink(file.path(job_dir, "progress.txt"))
     .set_status(job_dir, status = "done", step = "done", finished = .now(), result_type = type)
   }, error = function(e) {

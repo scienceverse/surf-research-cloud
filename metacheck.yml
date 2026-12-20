@@ -161,6 +161,13 @@
     metacheck_researchbox_api_key: "keep"
     metacheck_gitlab_pat: "keep"
     metacheck_openalex_api_key: "keep"
+    # The pCloud key a job with database=true stores its crate, files and
+    # result with (api/worker.R, .store_in_database(); issue #63), and pCloud's
+    # API host for that key (eapi.pcloud.com for an account in the EU,
+    # api.pcloud.com in the US). Kept like the keys above. The key can write
+    # everything in the Scienceverse Database's folder on pCloud.
+    metacheck_pcloud_token: "keep"
+    metacheck_pcloud_host: "keep"
 
     # ---- fixed settings ----
     component_label: "metacheck component"
@@ -168,6 +175,11 @@
     # holds passwords and keys). `sudo metacheck-public on|off` writes
     # metacheck_public there too.
     metacheck_settings_file: /etc/metacheck-settings.json
+    # The Scienceverse Database's script that copies a study's code files into
+    # code.jsonl.gz; a job with database=true runs it on its files.zip
+    # (api/worker.R, .store_in_database()), so the server and the database
+    # use one script.
+    metacheck_extract_code_url: https://raw.githubusercontent.com/scienceverse/scienceverse-database/main/scripts/extract_code.py
     metacheck_settings_given: {}
     # Run the R and Python code of uploaded repositories (metacheck's
     # reproducibility check) in a locked-down Docker sandbox (tasks/sandbox.yml).
@@ -844,6 +856,8 @@
           - { env: RESEARCHBOX_API_KEY, value: "{{ metacheck_researchbox_api_key }}" }
           - { env: GITLAB_PAT, value: "{{ metacheck_gitlab_pat }}" }
           - { env: OPENALEX_API_KEY, value: "{{ metacheck_openalex_api_key }}" }
+          - { env: PCLOUD_TOKEN, value: "{{ metacheck_pcloud_token }}" }
+          - { env: PCLOUD_HOST, value: "{{ metacheck_pcloud_host }}" }
       no_log: true
 
     - name: Check the API keys
@@ -1087,6 +1101,19 @@
         - { src: app/llm_modules.R, dest: llm_modules.R }
         - { src: app/llm_first.R, dest: llm_first.R }
       register: api_files
+
+    # Read anew by each job that uses it, so no restart is needed. A failed
+    # download keeps the copy from an earlier run; without any copy, a job
+    # with database=true stores everything but code.jsonl.gz.
+    - name: Install the Scienceverse Database's code extraction script
+      ansible.builtin.get_url:
+        url: "{{ metacheck_extract_code_url }}"
+        dest: "{{ metacheck_component_dir }}/api/extract_code.py"
+        owner: root
+        group: root
+        mode: "0644"
+        force: true
+      failed_when: false
 
     # The website: static files, served by nginx (location /site/).
     - name: Install the website

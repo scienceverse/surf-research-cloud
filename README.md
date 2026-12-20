@@ -787,7 +787,7 @@ JATS link gave a full report read by metacheck itself; a web page, `127.0.0.1`,
 `localhost`, `169.254.169.254`, an `ftp://` link, a missing page (HTTP 404) and a
 file over the size limit were refused, and no files were left behind.
 
-`keep_files=true` (13 November 2026; `report` and `check` with `run_code=true`):
+`keep_files=true` (13 November 2026; `report` and `check` with `run_code=true` or `rocrate=true`):
 the job also keeps the files its checks downloaded from the paper's repositories
 (`downloaded/<repository>/...`) and each folder the code ran in, with the files
 the code made (`run/<n>/...`, without the packages installed for the run), as one
@@ -796,7 +796,7 @@ the code made (`run/<n>/...`, without the packages installed for the run), as on
 `files_url` when kept. Links the code made are stored as links, not followed.
 The PsyArXiv and medRxiv report sites use it to store these files on pCloud.
 
-`rocrate=true` (13 December 2026; `report` and `check` with `run_code=true`): the
+`rocrate=true` (13 December 2026; `report` and `check`): the
 job also describes the files of the paper's repositories in an RO-Crate, written
 by metacheck (`repo_file_metadata()`, metacheck 0.6.0.1 or later) from the results
 of the checks that have just run, so no file is read a second time. The .zip at
@@ -810,10 +810,49 @@ and the scales are reported by the module `scale_check` when a job asks for it
 (it shows a result only when the data hold columns that could be a scale). Its status then
 has `rocrate`: `kept` (with `size`, the numbers of `files` and `scales` the crate
 describes, and `files_listed`, the number of files the repositories list), `none`
-(the paper links to no files; or, with a `reason`, the job did not run with
-`run_code=true`) or `failed` (with the `error`), and `rocrate_url` when kept. It never stops a job.
+(the paper links to no files) or `failed` (with the `error`), and `rocrate_url`
+when kept. It never stops a job.
 `rocrate_name` gives the crate's name (such as the preprint's id; without it, the
 name of the uploaded file).
+Without `run_code=true` (20 December 2026, issue #63), the job runs the same
+chain of repository checks (`repo_check`, `code_check`, `data_check`,
+`codebook_check`, and `scale_check` when asked) without `reproducibility_check`:
+the paper's repositories are downloaded and checked and the crate is written, but
+no code runs, and `files.zip` (with `keep_files=true`) holds only `downloaded/`.
+Before, such a job wrote no crate. A job with `rocrate=true` may take 70 minutes,
+as one with `run_code=true`.
+
+`database=true` (20 December 2026, issue #63; `report` and `check`; off by
+default): for the Scienceverse Database's own corpus runs. After the checks, the
+job stores what it made on pCloud, in
+`Applications/metacheck/metacheck_downloads/<database_site>/<database_id>/`, the
+folder the database's nightly build reads (scienceverse/scienceverse-database),
+in the layout of the report sites' own uploads:
+
+| File | What it is |
+|---|---|
+| `results.json.gz` | the job's result as JSON (also for `kind=report`), without the report page |
+| `files.zip` | the downloaded files (`downloaded/`), and the folders the code ran in (`run/`) when it ran |
+| `code.jsonl.gz` | the code files of `downloaded/`, written by the database's `scripts/extract_code.py`, which the playbook installs beside the web interface |
+| `parts.rds`, `openscales/` | unpacked from the crate |
+| `ro-crate-metadata.json` | stored last, so a folder with a crate holds a whole study |
+
+`database=true` implies `rocrate=true` and `keep_files=true`, so the code runs
+only with `run_code=true`. `database_site` is the source folder (such as
+`openmind`; letters, digits and `_`) and is required; `database_id` is the
+study's folder (letters, digits, `.`, `_` and `-`, at most 100), by default
+`rocrate_name`. A file pCloud already has is replaced (pCloud keeps the old one
+as a revision); an earlier `openscales/` folder is first moved to pCloud's
+trash, because the build reads every scale in it. The job may take 150 minutes,
+and its downloads 30 minutes per repository instead of 15: deposits with thousands
+of files took 23 to 93 minutes in the Psychological Science run (metacheck #908).
+The status then has `database`: `stored` (with the `files` stored, and
+`code_error` when `code.jsonl.gz` could not be written), `failed` (with the
+`error`, after three tries) or `skipped` (no pCloud key on the server), each with
+the `folder`. It never stops a job. It needs the server's pCloud key
+(`metacheck_pcloud_token` and `metacheck_pcloud_host`, kept as the repositories'
+keys are, see "API keys for the data repositories"); that key can write everything
+in the database's folder on pCloud.
 `codebook_check` now runs after `data_check` and `code_check` in a check with
 `run_code` (before, it ran ahead of them and read the data files itself, so they
 were read twice).
@@ -1189,6 +1228,7 @@ public access on the server.
 | `metacheck_llm_first_name` | `none` | with `metacheck_llm_first_url`: the name the app shows for that server; `none` = its host name |
 | `metacheck_discord_webhook` | `keep` | a Discord channel's webhook for messages about PsyArXiv reports and server problems (see "Messages to Discord"); `keep` = the one stored before, `none` = none |
 | `metacheck_github_pat`, `metacheck_osf_pat`, `metacheck_dryad_client_id`, `metacheck_dryad_client_secret`, `metacheck_researchbox_api_key`, `metacheck_gitlab_pat`, `metacheck_openalex_api_key` | `keep` | API keys for the data repositories and OpenAlex (see "API keys for the data repositories"); `keep` = the one stored before, `none` = none |
+| `metacheck_pcloud_token`, `metacheck_pcloud_host` | `keep` | the pCloud key with which jobs sent with `database=true` store their results in the Scienceverse Database, and pCloud's API host for it (`eapi.pcloud.com` or `api.pcloud.com`); kept as the keys above |
 | `metacheck_psyarxiv_reports_back_days` | `730` | when none of the newest PsyArXiv preprints needs a report, one older preprint without one per run, going back this many days (see "PsyArXiv reports"); `0` = only the newest |
 | `metacheck_api_workers` | `2` | web interface jobs at a time; the others wait in the queue |
 | `metacheck_sandbox_cpus` | `auto` | processors one job's code may use in the sandbox; `auto` = 4, or fewer when the workspace has fewer |
