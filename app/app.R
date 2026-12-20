@@ -499,6 +499,17 @@ LLM_SERVER_NAME <- Sys.getenv("METACHECK_LLM_NAME")
 LLM_FIRST_MODELS <- gsub("\\s*,\\s*", ", ", trimws(Sys.getenv("METACHECK_LLM_FIRST_MODELS")))
 LLM_FIRST_SERVER <- if (nzchar(Sys.getenv("METACHECK_LLM_FIRST_URL")) && nzchar(LLM_FIRST_MODELS))
   Sys.getenv("METACHECK_LLM_FIRST_NAME", "another server") else ""
+# The GPU workspace asked before that server (metacheck_llm_gpu_*,
+# llm_first.R) goes into the same two texts: "A, or else B" and the models of
+# both.
+LLM_GPU_MODELS <- gsub("\\s*,\\s*", ", ", trimws(Sys.getenv("METACHECK_LLM_GPU_MODELS")))
+if (nzchar(Sys.getenv("METACHECK_LLM_GPU_URL")) && nzchar(LLM_GPU_MODELS)) {
+  LLM_GPU_SERVER <- Sys.getenv("METACHECK_LLM_GPU_NAME", "the GPU workspace")
+  LLM_FIRST_MODELS <- if (nzchar(LLM_FIRST_SERVER))
+    paste0(LLM_GPU_MODELS, " on the first, ", LLM_FIRST_MODELS, " on the second") else LLM_GPU_MODELS
+  LLM_FIRST_SERVER <- if (nzchar(LLM_FIRST_SERVER))
+    paste0(LLM_GPU_SERVER, ", or else ", LLM_FIRST_SERVER) else LLM_GPU_SERVER
+}
 if (nzchar(Sys.getenv("OLLAMA_BASE_URL")) &&
     nzchar(Sys.getenv("METACHECK_LLM_MODEL"))) {
   LLM_PROVIDERS <- c(list(local = list(

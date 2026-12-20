@@ -63,6 +63,17 @@ METACHECK_LLM_FIRST_URL={{ metacheck_llm_first_url_value }}
 METACHECK_LLM_FIRST_MODELS={{ metacheck_llm_first_models | regex_replace('\s+', '') }}
 METACHECK_LLM_FIRST_KEY={{ metacheck_llm_first_api_key if metacheck_llm_first_api_key != 'none' else '' }}
 METACHECK_LLM_FIRST_NAME="{{ metacheck_llm_first_name_value | replace('"', '') }}"
+{% endif %}
+{% if metacheck_llm_gpu_url != 'none' %}
+
+# A GPU workspace that is switched on only now and then, asked before the
+# models above and used when it answers (metacheck_llm_gpu_*, llm_first.R).
+METACHECK_LLM_GPU_URL={{ metacheck_llm_gpu_url_value }}
+METACHECK_LLM_GPU_MODELS={{ metacheck_llm_gpu_models | regex_replace('\s+', '') }}
+METACHECK_LLM_GPU_KEY={{ metacheck_llm_gpu_api_key if metacheck_llm_gpu_api_key != 'none' else '' }}
+METACHECK_LLM_GPU_NAME="{{ metacheck_llm_gpu_name_value | replace('"', '') }}"
+{% endif %}
+{% if metacheck_llm_first_url != 'none' or metacheck_llm_gpu_url != 'none' %}
 METACHECK_LLM_FIRST_LOG=/var/lib/metacheck-watch/llm-first.log
 {% endif %}
 

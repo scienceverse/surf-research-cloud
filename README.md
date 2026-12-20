@@ -689,6 +689,50 @@ Each power check writes one line to `/var/lib/metacheck-watch/llm-first.log`
 server's) and why, but nothing about the paper. The server watch posts a summary
 of it to Discord once a day (see "Messages to Discord") and keeps the last 30 days.
 
+### A GPU workspace that is asked first
+
+A GPU workspace of your own that runs only now and then (it is paused when
+nobody needs it, because it uses GPU hours while it runs) can be asked before
+those models. When it is switched on, the power check runs on its model; when it
+is paused, it does not answer, and the check goes on to the models tried first
+and then to the model of `metacheck_llm`. Nothing has to be changed on the
+metacheck workspace when the GPU workspace is started or paused, and metacheck
+never starts it.
+
+On the GPU workspace (Ubuntu with Ollama, attached to the same SRC private
+network as the metacheck workspace), once:
+
+```
+sudo bash files/gpu/gpu-share-model.sh        # prints the address; the key: sudo cat /etc/metacheck-gpu-share.key
+```
+
+This installs nginx, which listens only on the workspace's private network
+address (port 11435), asks for a key, and passes on only `/v1/models` and
+`/v1/chat/completions` to Ollama. Ollama itself keeps listening on 127.0.0.1
+only. On the metacheck workspace, add to the settings and run the playbook:
+
+```
+metacheck_llm_gpu_url=http://10.10.10.13:11435/v1
+metacheck_llm_gpu_models=gpt-oss:120b-capped
+metacheck_llm_gpu_api_key=<the key>
+metacheck_llm_gpu_name=SURF's GPU workspace
+```
+
+- For each paper with a power check, the GPU workspace is asked for its models
+  (at most 5 s, which is how long a paper waits when the workspace is paused);
+  the first model of the list that it has is used.
+- A request to that model may take 180 s, with one retry: Ollama loads a model
+  that is not in memory at the first request.
+- With Ollama, choose a model variant with its own limit on the length of an
+  answer (`PARAMETER num_predict`): Ollama's OpenAI-compatible address ignores
+  the limit metacheck sends.
+- When the check there could not check every paragraph, or failed as a whole, it
+  runs again on this server's model (not on the models tried first).
+- The log and the daily summary name the checks done on the GPU workspace. That
+  it does not answer is not reported as a problem.
+
+Tests: `Rscript tests/test-llm-first.R`.
+
 ## A public metacheck app
 
 The website, the paper report app and the web interface can be opened to anyone in
@@ -1230,6 +1274,10 @@ public access on the server.
 | `metacheck_llm_first_models` | `none` | with `metacheck_llm_first_url`: the models to try, in order, separated by commas |
 | `metacheck_llm_first_api_key` | `none` | with `metacheck_llm_first_url`: that server's key; `none` = no key |
 | `metacheck_llm_first_name` | `none` | with `metacheck_llm_first_url`: the name the app shows for that server; `none` = its host name |
+| `metacheck_llm_gpu_url` | `none` | the OpenAI-compatible address of a GPU workspace that is asked before the models tried first and used when it is switched on (see "A GPU workspace that is asked first") |
+| `metacheck_llm_gpu_models` | `none` | with `metacheck_llm_gpu_url`: the models to try, in order, separated by commas |
+| `metacheck_llm_gpu_api_key` | `none` | with `metacheck_llm_gpu_url`: that workspace's key; `none` = no key |
+| `metacheck_llm_gpu_name` | `none` | with `metacheck_llm_gpu_url`: the name the app shows for it; `none` = "SURF's GPU workspace" |
 | `metacheck_discord_webhook` | `keep` | a Discord channel's webhook for messages about PsyArXiv reports and server problems (see "Messages to Discord"); `keep` = the one stored before, `none` = none |
 | `metacheck_github_pat`, `metacheck_osf_pat`, `metacheck_dryad_client_id`, `metacheck_dryad_client_secret`, `metacheck_researchbox_api_key`, `metacheck_gitlab_pat`, `metacheck_openalex_api_key` | `keep` | API keys for the data repositories and OpenAlex (see "API keys for the data repositories"); `keep` = the one stored before, `none` = none |
 | `metacheck_pcloud_token`, `metacheck_pcloud_host` | `keep` | the pCloud key with which jobs sent with `database=true` store their results in the Scienceverse Database, and pCloud's API host for it (`eapi.pcloud.com` or `api.pcloud.com`); kept as the keys above |
