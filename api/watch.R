@@ -42,6 +42,13 @@ if (is.null(health)) {
 first <- sub("/+$", "", Sys.getenv("METACHECK_LLM_FIRST_URL"))
 first_models <- trimws(strsplit(Sys.getenv("METACHECK_LLM_FIRST_MODELS"), ",")[[1]])
 first_name <- Sys.getenv("METACHECK_LLM_FIRST_NAME", "the other language model server")
+# The GPU workspace asked before them (METACHECK_LLM_GPU_*). That it does not
+# answer is no problem to report: it is paused when nobody needs it.
+gpu_models <- trimws(strsplit(Sys.getenv("METACHECK_LLM_GPU_MODELS"), ",")[[1]])
+gpu_name <- Sys.getenv("METACHECK_LLM_GPU_NAME", "the GPU workspace")
+has_gpu <- nzchar(Sys.getenv("METACHECK_LLM_GPU_URL")) && any(nzchar(gpu_models))
+# (with the GPU workspace alone, it is the other server of the messages below)
+if (!nzchar(first) && has_gpu) first_name <- gpu_name
 local_model <- Sys.getenv("METACHECK_LLM_MODEL")
 local_desc <- paste0("the smaller model on the SURF server",
                      if (nzchar(local_model)) paste0(" (", local_model, ")"))
@@ -250,13 +257,22 @@ if (nzchar(LOG) && file.exists(LOG) && now$hour >= 8 && (is.na(last) || last < t
         else if (r == "no model running")
           paste("because the model on", first_name, "was not loaded yet",
                 "(it is unloaded after a while without use; metacheck asked it to load again)")
-        else if (grepl("failed$", r)) paste("because the check on", first_name, "failed")
+        else if (grepl("failed$", r)) paste("because the check on",
+          if (has_gpu && sub("^.*after (.*) failed$", "\\1", r) %in% gpu_models) gpu_name else first_name,
+          "failed")
         else paste0("(", r, ")")
       }
       n <- nrow(y)
-      on_first <- y$model != "local"
+      # the checks on the GPU workspace, by the model's name (a model of the
+      # same name on the other server would be counted here too)
+      on_gpu <- (has_gpu && nzchar(first)) & y$model %in% gpu_models
+      gpu_line <- if (any(on_gpu)) paste0(
+        if (sum(on_gpu) == n) { if (n == 1) "It was" else "All were" }
+        else paste(sum(on_gpu), if (sum(on_gpu) == 1) "was" else "were"),
+        " checked on ", gpu_name, ": ", counts(y$model[on_gpu], function(m) paste("by", m)), ".")
+      on_first <- y$model != "local" & !on_gpu
       n_first <- sum(on_first)
-      n_local <- n - n_first
+      n_local <- sum(y$model == "local")
       day <- today - 1
       models <- unique(y$model[on_first])
       first_line <- if (n_first == 0) {
@@ -269,10 +285,12 @@ if (nzchar(LOG) && file.exists(LOG) && now$hour >= 8 && (is.na(last) || last < t
         paste0(if (n_first == n) "All were" else paste(n_first, "were"), " checked on ", first_name,
                ": ", counts(y$model[on_first], function(m) paste("by", m)), ".")
       }
-      reasons <- sub(";.*", "", y$reason[!on_first])
+      reasons <- sub(";.*", "", y$reason[y$model == "local"])
       local_line <- if (n_local == 0) {
         paste0(if (n == 1) "It did not need " else "None needed ", local_desc,
-               ", which is used only when ", first_name, " cannot do the check.")
+               ", which is used only when ",
+               if (has_gpu && nzchar(first)) paste(gpu_name, "and", first_name, "cannot")
+               else paste(first_name, "cannot"), " do the check.")
       } else if (n_local == 1) {
         paste0(if (n == 1) "It was" else "1 was", " checked by ", local_desc, ", ", why(reasons), ".")
       } else {
@@ -284,7 +302,7 @@ if (nzchar(LOG) && file.exists(LOG) && now$hour >= 8 && (is.na(last) || last < t
                "metacheck checked the statistical power of ", papers(n), ": ",
                sum(y$where == "app"), " through the app and ", sum(y$where == "web"),
                " through the website's checking service."),
-        first_line, local_line), collapse = " "))
+        gpu_line, first_line, local_line), collapse = " "))
     }
     keep <- !is.na(day) & day >= today - 30
     if (!all(keep)) {

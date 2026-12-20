@@ -99,6 +99,17 @@
       metacheck_llm_first_models: "none"
       metacheck_llm_first_api_key: "none"
       metacheck_llm_first_name: "none"
+      # A GPU workspace of one's own that is switched on only now and then
+      # (files/gpu/gpu-share-model.sh sets one up to share its model): asked
+      # before the models above, in the same way, and used when it is switched
+      # on. Its OpenAI-compatible address on the SRC private network, such as
+      # http://10.10.10.13:11435/v1; its models in order of preference; the key
+      # the workspace asks for; and the name the app shows for it ("none" =
+      # "SURF's GPU workspace"). "none" = no such workspace.
+      metacheck_llm_gpu_url: "none"
+      metacheck_llm_gpu_models: "none"
+      metacheck_llm_gpu_api_key: "none"
+      metacheck_llm_gpu_name: "none"
       metacheck_mistral_api_key: "none"
       metacheck_groq_api_key: "none"
       metacheck_max_upload: "100M"
@@ -440,13 +451,16 @@
           - metacheck_llm_max_tokens == 'none' or metacheck_llm_max_tokens is regex('^[1-9][0-9]*$')
           - metacheck_llm_first_url == 'none' or metacheck_llm_first_url is regex('^https?://[^/]+')
           - metacheck_llm_first_url == 'none' or metacheck_llm_first_models != 'none'
+          - metacheck_llm_gpu_url == 'none' or metacheck_llm_gpu_url is regex('^https?://[^/]+')
+          - metacheck_llm_gpu_url == 'none' or metacheck_llm_gpu_models != 'none'
         fail_msg: >-
           metacheck_llm must be ollama, ollama-cpu, bibr, url or none; with url,
           metacheck_llm_url must be an address such as
           https://spike-gateway-runai-aiteam.inference.spike.tue.nl/v1;
           metacheck_llm_max_tokens must be none or a whole number; and
           metacheck_llm_first_url must be none or an address, with
-          metacheck_llm_first_models set.
+          metacheck_llm_first_models set; and the same for
+          metacheck_llm_gpu_url and metacheck_llm_gpu_models.
 
     - name: Decide on the local model
       ansible.builtin.set_fact:
@@ -521,6 +535,37 @@
                                                           else 'no connection: ' ~ (llm_first_probe.msg | default('') | truncate(120))) ~
                     '); the power check uses the model of metacheck_llm until it does.')) }}
       when: metacheck_llm_first_url != 'none'
+
+    # The GPU workspace asked before those (metacheck_llm_gpu_*). It may be
+    # paused now, which is no error: the power check asks it again for every
+    # paper.
+    - name: Name the GPU workspace asked first
+      ansible.builtin.set_fact:
+        metacheck_llm_gpu_url_value: "{{ metacheck_llm_gpu_url | trim | regex_replace('/+$', '') }}"
+        metacheck_llm_gpu_name_value: "{{ metacheck_llm_gpu_name if metacheck_llm_gpu_name != 'none' else \"SURF's GPU workspace\" }}"
+      when: metacheck_llm_gpu_url != 'none'
+
+    - name: Check the GPU workspace asked first
+      ansible.builtin.uri:
+        url: "{{ metacheck_llm_gpu_url_value }}/models"
+        headers: "{{ {'Authorization': 'Bearer ' ~ metacheck_llm_gpu_api_key} if metacheck_llm_gpu_api_key != 'none' else {} }}"
+        timeout: 5
+      register: llm_gpu_probe
+      failed_when: false
+      no_log: true
+      when: metacheck_llm_gpu_url != 'none'
+
+    - name: Note whether the GPU workspace answers
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'The power check first asks ' ~ metacheck_llm_gpu_name_value ~ ' for ' ~ metacheck_llm_gpu_models ~
+             ((': it answers and lists ' ~
+               ((metacheck_llm_gpu_models.split(',') | map('trim') | select('in', llm_gpu_probe.json.data | default([]) | map(attribute='id') | list) | list | join(', ')) or 'none of them') ~ '.')
+              if (llm_gpu_probe.status | default(0)) == 200
+              else (': it does not answer now (' ~ ('HTTP ' ~ llm_gpu_probe.status if (llm_gpu_probe.status | default(-1)) > 0
+                                                    else 'no connection, as when it is paused') ~
+                    '), so the power check uses the next model until it does.')) }}
+      when: metacheck_llm_gpu_url != 'none'
 
     - name: Note which model the power check uses
       ansible.builtin.debug:
@@ -1489,6 +1534,7 @@
           - "metacheck paper report app: /metacheck/ on the workspace URL (Shiny Server on 127.0.0.1:{{ metacheck_shiny_port }})"
           - "{{ ('PDF conversion: bibr at ' ~ metacheck_bibr_url_value) if metacheck_bibr_url_value | length > 0 else 'PDF conversion: GROBID servers (no bibr configured)' }}"
           - "{{ ('Local model for the power check: ' ~ metacheck_llm_model ~ ' at ' ~ ollama_url) if metacheck_local_llm | bool else (('Model for the power check: ' ~ metacheck_llm_model ~ ' on the bibr workspace, ' ~ metacheck_shared_llm_url) if metacheck_shared_llm | bool else (('Model for the power check: ' ~ metacheck_llm_model ~ ' on ' ~ metacheck_llm_name_value ~ ', ' ~ metacheck_url_llm_base) if metacheck_url_llm | bool else 'No model for the power check')) }}"
+          - "{{ ('GPU workspace asked first for the power check: ' ~ metacheck_llm_gpu_models ~ ' on ' ~ metacheck_llm_gpu_name_value ~ ', ' ~ metacheck_llm_gpu_url_value) if metacheck_llm_gpu_url != 'none' else 'No GPU workspace asked first for the power check' }}"
           - "{{ ('Models tried first for the power check: ' ~ metacheck_llm_first_models ~ ' on ' ~ metacheck_llm_first_name_value ~ ', ' ~ metacheck_llm_first_url_value) if metacheck_llm_first_url != 'none' else 'No models tried first for the power check' }}"
           - "Web interface: {{ metacheck_api_workers }} job(s) at a time{{ (', the code of each with at most ' ~ metacheck_sandbox_cpus_value ~ ' processors and ' ~ metacheck_sandbox_memory_mb ~ ' MB') if metacheck_sandbox_on | bool else ', no code is run' }}"
           - "{{ 'Scienceverse Database search API: /scienceverse-api/ on the workspace URL (Datasette on 127.0.0.1:' ~ scienceverse_api_port ~ ')' if metacheck_scienceverse_api | bool else 'No Scienceverse Database search API' }}"

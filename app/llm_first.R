@@ -17,6 +17,13 @@
 ## (watch.R) posts a daily summary to Discord. Nothing about the paper is in it.
 ## Used by the paper report app (app.R) and the web interface (worker.R), after
 ## they set up this server's own model, which stays the fallback.
+## A GPU workspace of one's own (metacheck_llm_gpu_*, METACHECK_LLM_GPU_*) is
+## asked before that first server, in the same way: when the workspace is
+## switched on and lists one of METACHECK_LLM_GPU_MODELS, the check runs
+## there; when it is paused it does not answer, which takes at most
+## LLM_GPU_ASK_TIMEOUT seconds, and the first server is asked next. A paused
+## workspace is not woken: starting it costs GPU hours, so that stays a
+## person's decision.
 
 LLM_FIRST_URL <- sub("/+$", "", Sys.getenv("METACHECK_LLM_FIRST_URL"))
 LLM_FIRST_MODELS <- trimws(strsplit(Sys.getenv("METACHECK_LLM_FIRST_MODELS"), ",")[[1]])
@@ -26,18 +33,56 @@ LLM_FIRST_NAME <- Sys.getenv("METACHECK_LLM_FIRST_NAME", "another server")
 # requests after about 30 s, and ellmer otherwise waits 5 minutes, 3 times
 LLM_FIRST_TIMEOUT <- 60
 
+LLM_GPU_URL <- sub("/+$", "", Sys.getenv("METACHECK_LLM_GPU_URL"))
+LLM_GPU_MODELS <- trimws(strsplit(Sys.getenv("METACHECK_LLM_GPU_MODELS"), ",")[[1]])
+LLM_GPU_MODELS <- LLM_GPU_MODELS[nzchar(LLM_GPU_MODELS)]
+LLM_GPU_NAME <- Sys.getenv("METACHECK_LLM_GPU_NAME", "the GPU workspace")
+# the question for its models may take this long: a paused workspace does not
+# answer at all, and every paper with a power check waits this long for it
+LLM_GPU_ASK_TIMEOUT <- 5
+# a request to its model may take this long: Ollama loads a model that is not
+# in memory at the first request (about a minute for a 13 GB model)
+LLM_GPU_TIMEOUT <- 180
+
 .llm_first <- new.env()
 
-# TRUE when models to try first are set up.
-llm_first_set <- function() nzchar(LLM_FIRST_URL) && length(LLM_FIRST_MODELS) > 0
+# The servers to try, in order: the GPU workspace, then the first server.
+# `ask`: seconds the question for the models may take; `timeout`: seconds a
+# request to a model may take; `wake`: whether a model that is not running is
+# asked to load.
+llm_first_servers <- function() {
+  servers <- list(
+    list(url = LLM_GPU_URL, models = LLM_GPU_MODELS, key_env = "METACHECK_LLM_GPU_KEY",
+         name = LLM_GPU_NAME, ask = LLM_GPU_ASK_TIMEOUT, timeout = LLM_GPU_TIMEOUT, wake = FALSE),
+    list(url = LLM_FIRST_URL, models = LLM_FIRST_MODELS, key_env = "METACHECK_LLM_FIRST_KEY",
+         name = LLM_FIRST_NAME, ask = 30, timeout = LLM_FIRST_TIMEOUT, wake = TRUE))
+  Filter(function(s) nzchar(s$url) && length(s$models) > 0, servers)
+}
 
-# The first model of LLM_FIRST_MODELS that the first server lists as running,
-# or NULL; reason says why (for the log).
+# TRUE when models to try first are set up.
+llm_first_set <- function() length(llm_first_servers()) > 0
+
+# The first model that one of the servers lists as running, with its server,
+# or NULL when none does; reason says why (for the log): the reason of the
+# last server asked, followed after "; " by those of the servers before it.
 .llm_first_pick <- function() {
-  key <- Sys.getenv("METACHECK_LLM_FIRST_KEY")
-  # up to 30 s: the relay answers one request at a time, so this may wait for
-  # another paper's question (SPIKE-1 ends those after about 30 s)
-  req <- httr2::request(paste0(LLM_FIRST_URL, "/models")) |> httr2::req_timeout(30)
+  earlier <- character(0)
+  for (server in llm_first_servers()) {
+    pick <- .llm_first_pick_on(server)
+    if (!is.null(pick$model)) return(pick)
+    earlier <- c(paste0(server$name, ": ", pick$reason), earlier)
+  }
+  list(model = NULL, reason = paste(c(pick$reason, earlier[-1]), collapse = "; "))
+}
+
+# The first of the server's models that it lists as running (with the server
+# as `server`), or NULL; reason says why.
+.llm_first_pick_on <- function(server) {
+  key <- Sys.getenv(server$key_env)
+  # the first server, up to 30 s: the relay answers one request at a time, so
+  # this may wait for another paper's question (SPIKE-1 ends those after
+  # about 30 s)
+  req <- httr2::request(paste0(server$url, "/models")) |> httr2::req_timeout(server$ask)
   if (nzchar(key)) req <- httr2::req_headers(req, Authorization = paste("Bearer", key))
   listed <- tryCatch(httr2::req_perform(req) |> httr2::resp_body_json(),
                      error = function(e) e)
@@ -48,12 +93,13 @@ llm_first_set <- function() nzchar(LLM_FIRST_URL) && length(LLM_FIRST_MODELS) > 
   usable <- vapply(listed$data, function(m) !isFALSE(m$accessible), logical(1))
   running <- vapply(listed$data, function(m) is.null(m$status_label) ||
                       identical(m$status_label, "running"), logical(1))
-  wanted <- LLM_FIRST_MODELS[LLM_FIRST_MODELS %in% ids[usable]]
+  wanted <- server$models[server$models %in% ids[usable]]
   for (m in wanted) {
-    if (any(running[ids == m])) return(list(model = m, reason = "running"))
+    if (any(running[ids == m])) return(list(model = m, reason = "running", server = server))
   }
   if (!length(wanted)) return(list(model = NULL, reason = "none of the models listed"))
-  .llm_first_wake(wanted[1], key)
+  if (!isTRUE(server$wake)) return(list(model = NULL, reason = "no model running"))
+  .llm_first_wake(wanted[1], key, server$url)
   list(model = NULL, reason = paste("no model running; woke", wanted[1]))
 }
 
@@ -64,7 +110,7 @@ llm_first_set <- function() nzchar(LLM_FIRST_URL) && length(LLM_FIRST_MODELS) > 
 # on by itself and answer at once (other servers ignore the header). The key
 # goes to curl through its standard input (-K -), written by the shell's own
 # printf, not on a command line, which other users of this server can see.
-.llm_first_wake <- function(model, key) {
+.llm_first_wake <- function(model, key, url = LLM_FIRST_URL) {
   if (!nzchar(Sys.which("curl"))) return(invisible())
   body <- jsonlite::toJSON(list(model = model, max_tokens = 1,
                                 messages = list(list(role = "user", content = "hi"))),
@@ -74,7 +120,7 @@ llm_first_set <- function() nzchar(LLM_FIRST_URL) && length(LLM_FIRST_MODELS) > 
       'printf \'header = "Authorization: Bearer %s"\\n\' "$LLM_FIRST_KEY" |',
       'curl -s -K - -o /dev/null -m 120 -H "Content-Type: application/json"',
       '-H "X-Relay-Wait: no" -d "$LLM_FIRST_BODY" "$LLM_FIRST_URL/chat/completions"')),
-    env = c("current", LLM_FIRST_KEY = key, LLM_FIRST_BODY = body, LLM_FIRST_URL = LLM_FIRST_URL),
+    env = c("current", LLM_FIRST_KEY = key, LLM_FIRST_BODY = body, LLM_FIRST_URL = url),
     stdout = NULL, stderr = NULL, cleanup = FALSE),
     error = function(e) NULL)
   invisible()
@@ -90,11 +136,12 @@ llm_first_set <- function() nzchar(LLM_FIRST_URL) && length(LLM_FIRST_MODELS) > 
        tries = getOption("ellmer_max_tries"))
 }
 
-.llm_first_use <- function(model) {
-  options(metacheck.llm.vllm.base_url = LLM_FIRST_URL,
+# Use `model` on `server` (one of llm_first_servers()).
+.llm_first_use <- function(model, server) {
+  options(metacheck.llm.vllm.base_url = server$url,
           metacheck.llm_max_tokens = NULL,        # metacheck's default
-          ellmer_timeout_s = LLM_FIRST_TIMEOUT, ellmer_max_tries = 2)
-  Sys.setenv(VLLM_API_KEY = Sys.getenv("METACHECK_LLM_FIRST_KEY"))
+          ellmer_timeout_s = server$timeout, ellmer_max_tries = 2)
+  Sys.setenv(VLLM_API_KEY = Sys.getenv(server$key_env))
   metacheck::llm_model(paste0("vllm/", model))
 }
 
@@ -122,8 +169,8 @@ llm_first_set <- function() nzchar(LLM_FIRST_URL) && length(LLM_FIRST_MODELS) > 
   invisible()
 }
 
-# One power check: on the first server's model when one is running, and again
-# on this server's model when that fails. The choice is made once per process
+# One power check: on the model of the GPU workspace or of the first server
+# when one is running, and again on this server's model when that fails. The choice is made once per process
 # (one paper), at the first power check.
 .llm_first_run <- function(run, paper, module, ...) {
   if (is.null(.llm_first$pick)) .llm_first$pick <- .llm_first_pick()
@@ -132,7 +179,7 @@ llm_first_set <- function() nzchar(LLM_FIRST_URL) && length(LLM_FIRST_MODELS) > 
     .llm_first_log("local", .llm_first$pick$reason)
     return(run(paper, module, ...))
   }
-  .llm_first_use(model)
+  .llm_first_use(model, .llm_first$pick$server)
   res <- tryCatch(run(paper, module, ...), error = function(e) e)
   .llm_first_restore(.llm_first$local)
   if (!inherits(res, "error") && !.llm_first_failed(res)) {
