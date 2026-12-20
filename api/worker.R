@@ -772,10 +772,13 @@ do_repocheck <- function(job_dir, job) {
 # results of the checks that have just run (`full`), so nothing is read or
 # checked a second time; the files' hashes are taken from metacheck's session
 # folder of downloads, which is why this comes before .zip_job_files(). The
-# result goes in status.json as `rocrate`: "kept" (with its size, the numbers
-# of files and scales the crate describes, and `files_listed`, the number of
-# files the repositories list), "none" (the paper links to no files) or
-# "failed". Never stops the job: the report does not depend on it.
+# crate also describes the experimental tasks in the trial-level files
+# (metacheck's `tasks`, metacheck 0.6.1.2 and later; an older metacheck writes
+# the crate without them). The result goes in status.json as `rocrate`:
+# "kept" (with its size, the numbers of files, scales and tasks the crate
+# describes, and `files_listed`, the number of files the repositories list),
+# "none" (the paper links to no files) or "failed". Never stops the job: the
+# report does not depend on it.
 ROCRATE_ZIP_SECONDS <- 60
 .write_rocrate <- function(full, paper, job_dir, name = NULL) {
   out <- file.path(job_dir, "rocrate.zip")
@@ -791,9 +794,11 @@ ROCRATE_ZIP_SECONDS <- 60
     } else {
       session <- getOption("metacheck.repo_cache.session_dir", file.path(tempdir(), "metacheck-repo-files"))
       dir.create(session, recursive = TRUE, showWarnings = FALSE)
-      crate <- metacheck::repo_file_metadata(session, stage, paper = paper, results = full,
-                                             name = if (nzchar(name %||% "")) name,
-                                             parts = file.path(stage, "parts.rds"), quiet = TRUE)
+      meta_args <- list(session, stage, paper = paper, results = full,
+                        name = if (nzchar(name %||% "")) name,
+                        parts = file.path(stage, "parts.rds"), quiet = TRUE)
+      if ("tasks" %in% names(formals(metacheck::repo_file_metadata))) meta_args$tasks <- TRUE
+      crate <- do.call(metacheck::repo_file_metadata, meta_args)
       # the downloaded files the crate describes: not the scales' .osd files,
       # which are files of the crate itself, nor the files the repositories
       # list that were not downloaded (described from the list alone)
@@ -808,7 +813,8 @@ ROCRATE_ZIP_SECONDS <- 60
         list(status = "failed", error = trimws(paste(z$stderr, z$stdout)))
       } else {
         list(status = "kept", size = file.size(out), files = described, files_listed = nrow(listed),
-             scales = length(full[["codebook_check"]]$scales_osd))
+             scales = length(full[["codebook_check"]]$scales_osd),
+             tasks = sum(vapply(graph, function(e) "metacheck:Task" %in% unlist(e[["@type"]]), logical(1))))
       }
     }
   }, error = function(e) {
@@ -1138,6 +1144,8 @@ render_checklist_html <- function(module_output, paper) {
 # database, scripts/build_index.py), in the layout the report sites' own
 # uploads have (psyarxiv_metacheck, scripts/update.py):
 #   results.json.gz         the job's result as JSON, without the report page
+#   report.html             the report page, when the job built one (kind=report,
+#                           or kind=check with report=true)
 #   files.zip               what the checks downloaded (downloaded/), and the
 #                           folders the code ran in (run/) when it ran
 #   code.jsonl.gz           the code files of downloaded/, written by
@@ -1211,6 +1219,9 @@ EXTRACT_CODE_SECONDS <- 600
     con <- gzfile(results, "w", encoding = "UTF-8")
     writeLines(.result_json(res), con, useBytes = TRUE)
     close(con)
+    # the report page, as the job returns it
+    report <- file.path(stage, "report.html")
+    if (nzchar(out$report_html %||% "")) writeLines(out$report_html, report, useBytes = TRUE)
     # the crate, unpacked
     crate <- file.path(stage, "crate")
     rocrate <- file.path(job_dir, "rocrate.zip")
@@ -1248,6 +1259,7 @@ EXTRACT_CODE_SECONDS <- 600
         }
         .pcloud_folder(folder)
         up(results)
+        if (file.exists(report)) up(report)
         if (file.exists(files_zip)) up(files_zip)
         if (file.exists(code)) up(code)
         if ("parts.rds" %in% crate_files) up(file.path(crate, "parts.rds"))

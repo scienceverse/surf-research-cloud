@@ -113,7 +113,7 @@ withr::with_envvar(c(PCLOUD_TOKEN = "t0ken", PCLOUD_HOST = "pcloud.invalid",
 })
 f <- "/metacheck_downloads/openmind/om_12"
 stopifnot(identical(status$database$status, "stored"))
-want <- c("results.json.gz", "files.zip", if (has_script) "code.jsonl.gz", "parts.rds",
+want <- c("results.json.gz", "report.html", "files.zip", if (has_script) "code.jsonl.gz", "parts.rds",
           "openscales/S1/S1.osd", "ro-crate-metadata.json")
 stopifnot(identical(unlist(status$database$files), want))
 stopifnot(identical(names(uploaded), paste0(f, "/", want)))
@@ -128,6 +128,8 @@ stopifnot(which(methods == "deletefolderrecursive") < which(paths == paste0(f, "
 # results.json.gz: the result without the report page
 res <- jsonlite::fromJSON(rawToChar(memDecompress(uploaded[[paste0(f, "/results.json.gz")]], "gzip")))
 stopifnot(identical(res$metacheck_version, "0.6.1"), is.null(res$report_html))
+# report.html: the report page as the job built it
+stopifnot(identical(sub("\r?\n$", "", rawToChar(uploaded[[paste0(f, "/report.html")]])), "<html>big</html>"))
 # code.jsonl.gz: only the code under downloaded/, with the repository's path
 if (has_script) {
   code <- jsonlite::stream_in(gzcon(rawConnection(uploaded[[paste0(f, "/code.jsonl.gz")]])), verbose = FALSE)
@@ -136,13 +138,13 @@ if (has_script) {
 # the files of the job are left as they were (served for an hour)
 stopifnot(file.exists(file.path(job_dir, c("rocrate.zip", "files.zip"))))
 
-# 3c. a job without a crate or files stores its result alone
+# 3c. a job without a crate, files or report stores its result alone
 job_dir2 <- tempfile("job2")
 dir.create(job_dir2)
 calls <- list(); uploaded <- list()
 withr::with_envvar(c(PCLOUD_TOKEN = "t0ken", PCLOUD_HOST = "pcloud.invalid"), {
   worker$.pcloud_call <- fake_pcloud()
-  worker$.store_in_database(job_dir2, job, out)
+  worker$.store_in_database(job_dir2, job, modifyList(out, list(report_html = "")))
 })
 stopifnot(identical(status$database$status, "stored"), identical(unlist(status$database$files), "results.json.gz"),
           !"deletefolderrecursive" %in% vapply(calls, `[[`, "", "method"))
