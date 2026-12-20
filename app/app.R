@@ -273,6 +273,11 @@ VALIDATED_MODULES <- c(
   "ref_pubpeer", "ref_retraction", "ref_replication",
   "stat_check", "stat_p_exact", "stat_p_nonsig", "stat_effect_size",
   "repo_check", "code_check", "data_check", "codebook_check",
+  # the scales in the shared data, and advice on making scales and tasks
+  # findable, when the installed metacheck has the module; it runs after
+  # codebook_check, which then finds the scales in its own run
+  # (metacheck's report_module_run(), from 0.6.1.2)
+  if (isTRUE(tryCatch("scale_check" %in% metacheck::module_list()$name, error = function(e) FALSE))) "scale_check",
   "ethics_check"
 )
 
@@ -986,11 +991,13 @@ server <- function(input, output, session) {
     if (!isTRUE(input$query_repos))
       modules <- setdiff(modules, c("repo_check", "code_check",
                                     "data_check", "codebook_check",
-                                    "prereg_check"))
+                                    "scale_check", "prereg_check"))
     # data_check/codebook_check are the slowest modules (can take several
     # minutes), so they are opt-in even when repositories are queried.
+    # (scale_check reports what codebook_check finds in the data, and would
+    # run codebook_check itself without it)
     if (!isTRUE(input$query_data_codebook))
-      modules <- setdiff(modules, c("data_check", "codebook_check"))
+      modules <- setdiff(modules, c("data_check", "codebook_check", "scale_check"))
 
     # The report itself is made in its own R process (paper_job(), via
     # background_job.R), so this app stays responsive for other visitors.
