@@ -9,7 +9,7 @@
 #   progress.txt  a folder check's progress, written by metacheck's progress code
 #   status.json   written here: status, step, timestamps, error
 #   result.html / result.json   the result (deleted later by api.R)
-#   files.zip     for a check with keep_files: the downloaded and run files (deleted with the result)
+#   files.zip     for a check with keep_files: the downloaded files the checks need, and the files the code made (deleted with the result)
 #   rocrate.zip   for a check with rocrate: the RO-Crate of the paper's files (deleted with the result)
 #
 # Uses metacheck's API helper code (metacheck-plumber/utils) and the app's
@@ -736,7 +736,10 @@ do_repocheck <- function(job_dir, job) {
     if ("scale_report" %in% names(metacheck::module_info("codebook_check")$arg_defaults))
       args$codebook_check$scale_report <- FALSE
   }
-  if (isTRUE(keep_files)) on.exit(.zip_job_files(job_dir), add = TRUE)
+  # (the files the code made, from the result of the reproducibility check)
+  full <- NULL
+  if (isTRUE(keep_files))
+    on.exit(.zip_job_files(job_dir, full[["reproducibility_check"]][["artifacts"]]), add = TRUE)
   if (run) {
     deadline <- .code_deadline(job_dir)
     if (!is.null(deadline)) args$reproducibility_check$total_timeout <- deadline
@@ -874,20 +877,33 @@ ROCRATE_ZIP_SECONDS <- 60
 # files.zip for a check with `keep_files` (.run_paper_code()): what the modules
 # downloaded from the paper's repositories, as downloaded/<repository>/...
 # (metacheck's session folder of downloads, and the lasting cache when a module
-# used it), and each folder the reproducibility check ran the code in, with the
-# files the code made, as run/<n>/... (its repro_sandbox_ folders, kept with
-# keep_sandbox), without the packages installed for the run (_lib, _pylib,
-# _pylib2). The folders are moved into one folder first (all in R's temporary
-# folder, on the sandbox file system), not linked: zip stores a link the code
-# made as a link (-y), so it cannot pull in files from elsewhere on the server.
-# Files the code made unreadable are left out. The result goes in status.json
-# as `files`: "kept" (with its size), "none", "too large" or "failed".
+# used it), and each folder the reproducibility check ran the code in, as
+# run/<n>/... (its repro_sandbox_ folders, kept with keep_sandbox), without the
+# packages installed for the run (_lib, _pylib, _pylib2). The folders are moved
+# into one folder first (all in R's temporary folder, on the sandbox file
+# system), not linked: zip stores a link the code made as a link (-y), so it
+# cannot pull in files from elsewhere on the server. Files the code made
+# unreadable are left out.
+#
+# Only what is needed to run the checks again is kept (.keep_needed_files()):
+# of downloaded/, the files metacheck::repo_files_to_store() chooses (no
+# images, sound, video or documents the code does not read, which come with a
+# repository downloaded as one archive; no archive stored twice, as an archive
+# and unpacked), and of run/, the files the code made or changed, by the
+# `artifacts` of the reproducibility check (stage after_run, status new or
+# changed): the rest of run/ is copies of the downloaded files, which held 57 of
+# the 179 GB of files.zip on pCloud in December 2026. Without `artifacts` (no
+# code ran, the check failed) run/ is kept whole, and with a metacheck before
+# 0.6.1.13 downloaded/ is.
+#
+# The result goes in status.json as `files`: "kept" (with its size and
+# `left_out`, the number of files left out), "none", "too large" or "failed".
 # Never stops the job: the report does not depend on it.
 MAX_KEEP_FILES_MB <- 1024   # the zip, and the files before zipping at most 3 times that
 # zipping comes after the code, within the 10 minutes the job keeps for its
 # report (CODE_REPORT_MINUTES), so it may take at most 4 of them
 KEEP_FILES_ZIP_SECONDS <- 240
-.zip_job_files <- function(job_dir) {
+.zip_job_files <- function(job_dir, artifacts = NULL) {
   out <- file.path(job_dir, "files.zip")
   info <- tryCatch({
     .set_status(job_dir, step = "keeping the downloaded files")
@@ -903,6 +919,7 @@ KEEP_FILES_ZIP_SECONDS <- 240
     }
     runs <- list.files(tempdir(), pattern = "^repro_sandbox_", full.names = TRUE)
     for (i in seq_along(runs)) file.rename(runs[i], file.path(stage, "run", i))
+    left_out <- .keep_needed_files(stage, artifacts)
     # find and du do not follow links (list.files() would)
     excl <- c("-path", "./run/*/_lib", "-o", "-path", "./run/*/_pylib", "-o", "-path", "./run/*/_pylib2")
     any_file <- processx::run("find", c(".", "(", excl, ")", "-prune", "-o", "-type", "f", "-print", "-quit"),
@@ -928,7 +945,7 @@ KEEP_FILES_ZIP_SECONDS <- 240
         unlink(out)
         list(status = "too large")
       } else {
-        list(status = "kept", size = file.size(out), unreadable_left_out = z$status == 18)
+        list(status = "kept", size = file.size(out), left_out = left_out, unreadable_left_out = z$status == 18)
       }
     }
   }, error = function(e) {
@@ -937,6 +954,40 @@ KEEP_FILES_ZIP_SECONDS <- 240
   })
   .set_status(job_dir, files = info)
   invisible(info)
+}
+
+# Removes from the folder `stage` of .zip_job_files() what is not needed to run
+# the checks again (see there); returns the number of files removed. Only
+# files and links that find lists are removed: find does not follow links, so a
+# link the code or an unpacked archive made never leads to a file outside
+# `stage`, and removing a link removes the link, not the file it points to.
+.keep_needed_files <- function(stage, artifacts = NULL) {
+  files_in <- function(dir) {
+    if (!dir.exists(dir)) return(character(0))
+    f <- processx::run("find", c(".", "(", "-type", "f", "-o", "-type", "l", ")"), wd = dir,
+                       error_on_status = FALSE)$stdout
+    f <- strsplit(f, "\n", fixed = TRUE)[[1]]
+    sub("^\\./", "", f[nzchar(f)])
+  }
+  gone <- character(0)
+  dl <- file.path(stage, "downloaded")
+  if (dir.exists(dl) && "repo_files_to_store" %in% getNamespaceExports("metacheck")) {
+    x <- tryCatch(metacheck::repo_files_to_store(dl), error = function(e) NULL)
+    if (is.data.frame(x)) gone <- file.path(dl, intersect(x$path[!x$store], files_in(dl)))
+  }
+  made <- if (is.data.frame(artifacts) && all(c("stage", "status", "path", "size") %in% names(artifacts)))
+    artifacts[artifacts$stage %in% "after_run" & artifacts$status %in% c("new", "changed"), , drop = FALSE]
+  if (!is.null(made)) {
+    for (run in list.dirs(file.path(stage, "run"), recursive = FALSE)) {
+      f <- files_in(run)
+      f <- f[!grepl("^_(lib|pylib2?)/", f)]   # (left out of the zip anyway)
+      size <- file.size(file.path(run, f))
+      keep <- paste(f, size, sep = "\r") %in% paste(made$path, made$size, sep = "\r")
+      gone <- c(gone, file.path(run, f[!keep]))
+    }
+  }
+  if (length(gone)) suppressWarnings(file.remove(gone))
+  length(gone)
 }
 
 # A PsyArXiv preprint (field `psyarxiv`, an id checked by api.R): its record
@@ -1146,8 +1197,8 @@ render_checklist_html <- function(module_output, paper) {
 #   results.json.gz         the job's result as JSON, without the report page
 #   report.html             the report page, when the job built one (kind=report,
 #                           or kind=check with report=true)
-#   files.zip               what the checks downloaded (downloaded/), and the
-#                           folders the code ran in (run/) when it ran
+#   files.zip               the downloaded files the checks need (downloaded/),
+#                           and the files the code made (run/) when it ran
 #   code.jsonl.gz           the code files of downloaded/, written by
 #                           scienceverse-database's scripts/extract_code.py,
 #                           which the playbook installs beside this file

@@ -1084,7 +1084,7 @@ function(id, res) {
   .result_response(id, res)
 }
 
-#* The files a finished job with keep_files kept (a .zip): what its modules downloaded from the paper's repositories (downloaded/) and the folders its code ran in, with the files the code made (run/)
+#* The files a finished job with keep_files kept (a .zip): what its modules downloaded from the paper's repositories and needs to run its checks again (downloaded/), and the files its code made or changed in the folders it ran in (run/)
 #* @get /jobs/<id>/files
 function(id, res) {
   res$setHeader("Content-Type", "application/json")
