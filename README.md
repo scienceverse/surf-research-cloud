@@ -270,6 +270,7 @@ API (`metacheck_scienceverse_api=true`). The exact parameters are in
 | **`spike_relay/app.R`** | the relay on TU/e's Shiny server through which the SURF server reaches TU/e's SPIKE-1 models (not installed on a workspace; see [The SPIKE relay](#the-spike-relay)) |
 | **`tests/`** | tests (see [21](#21-tests)) |
 | `tests/test-database.R` | jobs with `database=true`: the fields, the time limits, the storing on pCloud |
+| `tests/test-files-zip.R` | `files.zip` of a check with `keep_files`: only the downloaded files the checks need and the files the code made; links are not followed (needs Linux and metacheck 0.6.1.13 or later) |
 | `tests/test-llm-first.R` | the GPU workspace and the models tried first: the order in which they are asked, a paused workspace, the fallback |
 | `tests/test-repocheck-inputs.R` | links, DOIs, `input_source`, hiding secrets in addresses, staging of uploads, time limits |
 | `tests/guard/run.sh`, `capture.R`, `replay.py`, `bin/docker` | checks that the guard lets through the Docker commands a metacheck version sends, and still refuses what it must |
@@ -926,7 +927,7 @@ without a value are left out.
 | `converter` | what read the paper: `bibr`, `grobid`, `word+grobid` (an old Word file made into a PDF by LibreOffice, then GROBID), `metacheck` (a `.docx` or XML read by metacheck itself), or `surf` (Docker installation only) |
 | `created`, `started`, `finished` | times |
 | `error` | why the job failed |
-| `files` | with `keep_files`: `status` `kept` (with `size`, and `unreadable_left_out` when files the code made unreadable were left out), `none`, `too large` (over 1 GB) or `failed` (with `error`) |
+| `files` | with `keep_files`: `status` `kept` (with `size`, `left_out`, the number of files not needed to run the checks again that were left out, and `unreadable_left_out` when files the code made unreadable were left out), `none`, `too large` (over 1 GB) or `failed` (with `error`) |
 | `files_url` | the address of `files.zip` when kept |
 | `rocrate` | with `rocrate`: `status` `kept` (with `size`, `files` (downloaded files described), `files_listed` (files the repositories list), `scales`, `tasks`), `none` (the paper links to no files) or `failed` (with `error`) |
 | `rocrate_url` | the address of `rocrate.zip` when kept |
@@ -1103,9 +1104,18 @@ keeps, as one `files.zip` at `GET /api/jobs/<id>/files`:
 
 - `downloaded/<repository>/...`: the files its checks downloaded from the paper's
   repositories (metacheck's folder of downloads for the job, and its lasting cache when
-  a check used it);
-- `run/<n>/...`: each folder the code ran in, with the files the code made, without the
-  packages installed for the run (`_lib`, `_pylib`, `_pylib2`).
+  a check used it) that are needed to run the checks again, as metacheck's
+  `repo_files_to_store()` chooses them (metacheck 0.6.1.13 and later). Left out are
+  images, sound, video and documents that the code does not read (readmes and codebooks
+  are kept), which come with a repository downloaded as one archive (GitHub, Dryad);
+  files a program adds and installed software (`node_modules`); and an archive stored
+  twice, whole and unpacked;
+- `run/<n>/...`: the files the code made or changed in each folder it ran in, by the
+  reproducibility check's own list of them (its `artifacts`, stage `after_run`), without
+  the packages installed for the run (`_lib`, `_pylib`, `_pylib2`). The other files there
+  are copies of the downloaded files, which held 57 of the 179 GB of the `files.zip`
+  containers on pCloud in December 2026. When the check gives no such list (no code
+  ran, the check failed), the folders are kept whole.
 
 Links the code made are stored as links, not followed (`zip -y`), so they cannot pull in
 files from elsewhere on the server; files the code made unreadable are left out. The
@@ -1159,7 +1169,7 @@ in the order they are stored:
 |---|---|
 | `results.json.gz` | the job's result as JSON (also for `kind=report`), without the report page |
 | `report.html` | the report page, when the job built one (`kind=report`, or `kind=check` with `report=true`) |
-| `files.zip` | the downloaded files (`downloaded/`), and the folders the code ran in (`run/`) when it ran |
+| `files.zip` | the downloaded files the checks need (`downloaded/`), and the files the code made (`run/`) when it ran |
 | `code.jsonl.gz` | the code files of `downloaded/`, one JSON line per file, written by the database's own `scripts/extract_code.py` (installed beside the web interface; run as `python3 -I extract_code.py --zip files.zip --out code.jsonl.gz --prefix downloaded/`, at most 10 minutes) |
 | `parts.rds` | from the crate |
 | `openscales/` | from the crate; an earlier `openscales/` folder is first moved to pCloud's trash, because the build reads every scale in it, also scales the new crate no longer has |
