@@ -18,6 +18,7 @@ load_with <- function(...) {
   vars[names(given)] <- given
   do.call(Sys.setenv, as.list(vars))
   env <- new.env(parent = globalenv())
+  sys.source("app/llm_modules.R", envir = env)
   sys.source("app/llm_first.R", envir = env)
   # no question is sent to wake a model
   env$woken <- character(0)
@@ -133,5 +134,55 @@ if (requireNamespace("metacheck", quietly = TRUE)) {
   r <- one_check(bad)
   stopifnot(identical(r$res, ok), length(r$used) == 2, r$used[1] == GPU, r$used[2] == (before$base_url %||% "local"),
             r$log == "web\tlocal\tagain after big failed")
-} else cat("metacheck is not installed: parts 6 and 7 skipped\n")
+
+  # 8. the checks a job asks for with llm_checks: on the GPU workspace's model
+  # only when it is the one they were validated with, otherwise with this
+  # server's settings, and not in the log
+  extra_check <- function(model, result = ok) {
+    log <- tempfile()
+    e <- load_with(METACHECK_LLM_GPU_URL = GPU, METACHECK_LLM_GPU_MODELS = model,
+                   METACHECK_LLM_GPU_KEY = "gpu-key", METACHECK_LLM_FIRST_LOG = log)
+    e$.llm_first$local <- before
+    e$.llm_first$pick <- pick_with(e, setNames(list(do.call(models, setNames(list(NA), model))), paste0(GPU, "/models")))
+    used <- character(0)
+    run <- function(paper, module, ...) {
+      used <<- c(used, getOption("metacheck.llm.vllm.base_url") %||% "local")
+      if (length(used) == 1 && inherits(result, "error")) stop(result) else ok
+    }
+    res <- e$.llm_first_run_extra(run, NULL, "ethics_check")
+    list(res = res, used = used, log = file.exists(log), after = getOption("metacheck.llm.vllm.base_url"))
+  }
+  local_url <- before$base_url %||% "local"
+  r <- extra_check("gpt-oss:120b-capped")
+  stopifnot(identical(r$res, ok), r$used == GPU, !r$log, identical(r$after, before$base_url))
+  r <- extra_check("big")
+  stopifnot(identical(r$res, ok), r$used == local_url, !r$log)
+  r <- extra_check("gpt-oss:120b-capped", simpleError("no connection"))
+  stopifnot(identical(r$res, ok), r$used == c(GPU, local_url), identical(r$after, before$base_url))
+
+  # 9. which checks have the model on, read at the start of a real check
+  e <- load_with()
+  stopifnot(e$llm_extra_model_ok("vllm/gpt-oss:120b-capped"), e$llm_extra_model_ok("gpt-oss:120b"),
+            !e$llm_extra_model_ok("vllm/gpt-oss:20b"), !e$llm_extra_model_ok("vllm/qwen3.5:4b"),
+            !e$llm_extra_model_ok(NULL))
+  on_for <- function(model, extra, enabled = TRUE) {
+    e$llm_only_for_listed_modules(enabled, extra)
+    on.exit(suppressMessages(untrace("module_run", where = asNamespace("metacheck"))))
+    if (is.null(model)) metacheck::llm_model(NULL) else metacheck::llm_model(model)
+    checks <- c("power", "stat_p_nonsig", "ethics_check", "repo_check")
+    checks[vapply(checks, function(m) {
+      try(metacheck::module_run("no paper", m), silent = TRUE)   # stops after the switch is set
+      metacheck::llm_use()
+    }, logical(1))]
+  }
+  both_extra <- c("stat_p_nonsig", "ethics_check")
+  gpt <- "vllm/gpt-oss:120b-capped"; qwen <- "vllm/qwen3.5:4b"
+  stopifnot(identical(on_for(gpt, character(0)), "power"),
+            identical(on_for(gpt, both_extra), c("power", both_extra)),
+            identical(on_for(gpt, "ethics_check"), c("power", "ethics_check")),
+            identical(on_for(gpt, "repo_check"), "power"),
+            identical(on_for(qwen, both_extra), "power"),
+            length(on_for(gpt, both_extra, enabled = FALSE)) == 0)
+  if (!is.null(before$model)) metacheck::llm_model(before$model)
+} else cat("metacheck is not installed: parts 6 to 9 skipped\n")
 cat("all tests passed\n")

@@ -692,6 +692,26 @@ later::later(.scheduler, 1)
   mods
 }
 
+# llm_checks: the checks that may use the language model besides the power
+# check (LLM_EXTRA_MODULES, llm_modules.R), as comma-separated names. Only for a
+# paper (report or check), and only when a job asks for them, because they send
+# more of the paper to the model than its paragraphs about power.
+.parse_llm_checks <- function(param, kind) {
+  mods <- trimws(strsplit(param %||% "", ",")[[1]])
+  mods <- unique(mods[nzchar(mods)])
+  if (!length(mods)) return(character(0))
+  if (!kind %in% c("report", "check")) {
+    stop("llm_checks is for the check of a paper (kind=report or kind=check).", call. = FALSE)
+  }
+  bad <- setdiff(mods, LLM_EXTRA_MODULES)
+  if (length(bad)) {
+    stop(sprintf("Unknown or not allowed in llm_checks: %s. Allowed: %s",
+                 paste(bad, collapse = ", "), paste(LLM_EXTRA_MODULES, collapse = ", ")),
+         call. = FALSE)
+  }
+  mods
+}
+
 # The name of a paper fetched from a link (the report's title until the paper
 # gives its own): the file name in the link without its extension, else the
 # host. "https://example.org/files/my-paper.pdf?dl=1" gives "my-paper";
@@ -748,6 +768,7 @@ later::later(.scheduler, 1)
   report_type <- .parse_report_type(up$fields$report_type)
   input_source <- .parse_input_source(up$fields$input_source)
   database <- .parse_database(up$fields, kind)
+  llm_checks <- .parse_llm_checks(up$fields$llm_checks, kind)
   modules <- if (kind == "convert") character(0)
              else if (kind == "repocheck") .parse_installed_module(up$fields$modules)
              else .parse_modules(up$fields$modules)
@@ -773,6 +794,8 @@ later::later(.scheduler, 1)
                             psyarxiv = psyarxiv,
                             paper_url = paper_url,
                             report_type = report_type,
+                            # the checks that may use the language model besides power
+                            llm_checks = I(llm_checks),
                             crossref = .parse_flag(up$fields$crossref),
                             # run the code in the sandbox: for a repository check by
                             # default, for a paper (its repository, through the links in
@@ -933,6 +956,7 @@ later::later(.scheduler, 1)
 source(file.path(API_DIR, "bibr_client.R"))
 source(file.path(API_DIR, "paper_input.R"))
 source(file.path(API_DIR, "notify.R"))
+source(file.path(API_DIR, "llm_modules.R"))   # LLM_EXTRA_MODULES
 source(file.path(API_DIR, "psyarxiv_reports.R"))
 # bibr's readiness, asked at most every 10 seconds (bibr can be slow to answer
 # while it converts).
@@ -1037,6 +1061,7 @@ function() {
 #* @param paper_url for report, check or convert, instead of a file: a link to the paper's file online (PDF, Word or XML, at most 50 MB), which the server downloads
 #* @param kind "report" (default), "check", "convert" or "repocheck"
 #* @param modules Comma-separated module names (optional; see GET /modules); for repocheck, one installed module to run on the .zip or link instead (see `installed` in GET /modules)
+#* @param llm_checks report and check: comma-separated checks that may use the server's language model besides the power check: stat_p_nonsig, ethics_check (optional, default none). They send more of the paper to the model than its paragraphs about power, and use it only when it is gpt-oss:120b, the model they were validated with; otherwise they work by rules
 #* @param human_participants repocheck with an installed module: "true" or "false" when you know whether people took part or personal data was used (optional)
 #* @param report "true" to include the HTML report in a check result (optional)
 #* @param paper "true" to include the paper as converted (bibr JSON: its full text, sections, references, tables, ...) in a check result, as `paper` (optional, default false)

@@ -169,6 +169,21 @@ llm_first_set <- function() length(llm_first_servers()) > 0
   invisible()
 }
 
+# One check of LLM_EXTRA_MODULES (llm_modules.R): on the model chosen for this
+# paper when that is the model these checks were validated with, otherwise
+# (and when the check stops with an error there) with this server's settings,
+# with which it works by rules. Not written to the log, which counts the
+# papers with a power check.
+.llm_first_run_extra <- function(run, paper, module, ...) {
+  if (is.null(.llm_first$pick)) .llm_first$pick <- .llm_first_pick()
+  model <- .llm_first$pick$model
+  if (is.null(model) || !llm_extra_model_ok(model)) return(run(paper, module, ...))
+  .llm_first_use(model, .llm_first$pick$server)
+  res <- tryCatch(run(paper, module, ...), error = function(e) e)
+  .llm_first_restore(.llm_first$local)
+  if (inherits(res, "error")) run(paper, module, ...) else res
+}
+
 # One power check: on the model of the GPU workspace or of the first server
 # when one is running, and again on this server's model when that fails. The choice is made once per process
 # (one paper), at the first power check.
@@ -196,8 +211,9 @@ llm_first_set <- function() length(llm_first_servers()) > 0
 # where: "app" or "web", for the log. Wraps metacheck's module_run(), which
 # runs every check, also the ones that metacheck's report() and other modules
 # run, so the power check goes through .llm_first_run() wherever it is run
-# from. Does nothing when no first models are set up, or when called again.
-llm_first_wrap <- function(where) {
+# from. extra: the checks of LLM_EXTRA_MODULES that this job wants the model
+# for. Does nothing when no first models are set up, or when called again.
+llm_first_wrap <- function(where, extra = character(0)) {
   if (!llm_first_set() || isTRUE(.llm_first$wrapped)) return(invisible())
   .llm_first$where <- where
   .llm_first$local <- .llm_first_save()
@@ -213,6 +229,7 @@ llm_first_wrap <- function(where) {
       run <- run
       function(paper, module, ...) {
         if (isTRUE(module %in% LLM_MODULES)) .llm_first_run(run, paper, module, ...)
+        else if (isTRUE(module %in% extra)) .llm_first_run_extra(run, paper, module, ...)
         else run(paper, module, ...)
       }
     })

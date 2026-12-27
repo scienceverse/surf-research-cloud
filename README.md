@@ -249,7 +249,7 @@ API (`metacheck_scienceverse_api=true`). The exact parameters are in
 | **`app/`** | this repository's edition of metacheck's paper report app, installed in `/srv/shiny-server/metacheck/` |
 | `app/app.R` | the app |
 | `app/bibr_client.R` | converts a PDF with a self-hosted bibr; also used by the web interface |
-| `app/llm_modules.R` | lets only the power check use the language model; also used by the web interface |
+| `app/llm_modules.R` | lets only the power check use the language model, and two more checks for jobs that ask for it (`llm_checks`); also used by the web interface |
 | `app/llm_first.R` | tries the model of a GPU workspace and then the models of another server (SPIKE-1) before the server's own; also used by the web interface |
 | `app/api_keys.R` | visitors' own API keys, and the notice when the server's key ran out |
 | `app/background_job.R` | runs each report in its own R process, so one report does not stop the app for other visitors |
@@ -1591,9 +1591,15 @@ ignored.
 
 ### Which checks use the language model
 
-Only the power check (`power`) uses the language model on this server, in the paper
-report app and in the web interface; every other check works by rules only, also when
-the model is available. metacheck has one switch for all checks (`llm_use()`), so
+Only the power check (`power`) uses the language model on this server by default, in the
+paper report app and in the web interface; every other check works by rules only, also when
+the model is available. A job of the web interface can ask for two more, the checks in
+`LLM_EXTRA_MODULES`: `llm_checks=stat_p_nonsig,ethics_check`. The preprint sites send this;
+the website and the app do not, as these checks send more of a paper to the model than the
+paragraphs about power that visitors are told about. The two use the model only when it is
+gpt-oss:120b (`LLM_EXTRA_MODEL`), the model they were validated with and from which the
+percentages in their reports come. When the GPU workspace is paused, or its model failed on
+the paper's power check, they work by rules. metacheck has one switch for all checks (`llm_use()`), so
 `app/llm_modules.R` sets it at the start of every check, through a trace (an instruction
 R runs at the start of a function) on metacheck's `module_run()`, which runs every check,
 also the ones a module such as `tue_datamanager_check` runs itself: on for the checks in
@@ -1603,7 +1609,8 @@ use it are `codebook_check`, `data_check`, `repo_check`, `psychds_check` and
 most of an hour. Installed modules get no model at all in the web interface, also not for
 their own calls (the worker clears the model): `tue_datamanager_check` then checks the
 README by its headings and labels and drafts a revised README with `[TO ADD]` placeholders.
-To let another check use the model, add it to `LLM_MODULES`.
+To let another check use the model for every paper, add it to `LLM_MODULES`; only for jobs
+that ask for it, to `LLM_EXTRA_MODULES`.
 
 The power check asks the model one question per paragraph that may describe a power
 analysis; the website shows these as "Extracting data (...) 1/2".
@@ -2454,7 +2461,8 @@ tests/guard/run.sh /path/to/metacheck
   skipped. Needs R with `jsonlite`, `httr2`, `withr`.
 - **`tests/test-llm-first.R`** checks `app/llm_first.R`: the order of the servers (the
   GPU workspace, then the first server), which model is picked, the reason written to
-  the log, and the settings a pick puts in place. The servers are replaced by stand-in
+  the log, the settings a pick puts in place, and which checks have the model on (with and
+  without `llm_checks`). The servers are replaced by stand-in
   answers (`httr2::with_mocked_responses()`), so no request leaves the computer.
 - **`tests/guard/run.sh /path/to/metacheck`** checks that the guard lets through the Docker
   commands a metacheck version sends, with this server's worker settings, and still refuses

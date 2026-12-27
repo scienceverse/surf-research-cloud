@@ -23,7 +23,8 @@ source(file.path("metacheck-plumber", "utils", "helpers.R"))
 source("bibr_client.R")
 # what kind of file a paper is, and whether an address is public (also api.R's)
 source("paper_input.R")
-# only the checks in LLM_MODULES (the power check) use the model
+# only the checks in LLM_MODULES (the power check) use the model, and those a
+# job asks for with `llm_checks`
 source("llm_modules.R")
 # models tried before this server's own (metacheck_llm_first_*)
 source("llm_first.R")
@@ -202,13 +203,15 @@ CODE_REPORT_MINUTES <- 10
   if (identical(Sys.getenv("METACHECK_SANDBOX"), "process")) "process" else "docker"
 }
 
-.setup_llm <- function() {
+# extra: the job's `llm_checks`, checks that may use the model besides the
+# power check (LLM_EXTRA_MODULES, llm_modules.R)
+.setup_llm <- function(extra = character(0)) {
   llm_cache(FALSE)
   if (nzchar(Sys.getenv("OLLAMA_BASE_URL")) && nzchar(Sys.getenv("METACHECK_LLM_MODEL")) &&
       (!.local() || .ollama_ready())) {
     options(metacheck.llm.vllm.base_url = paste0(Sys.getenv("OLLAMA_BASE_URL"), "/v1"))
     if (!nzchar(Sys.getenv("VLLM_API_KEY"))) Sys.setenv(VLLM_API_KEY = "ollama")
-    llm_only_for_listed_modules(TRUE)
+    llm_only_for_listed_modules(TRUE, extra)
     llm_model(paste0("vllm/", Sys.getenv("METACHECK_LLM_MODEL")))
     llm_max_calls(200L)
     # a model that reasons before it answers needs longer answers
@@ -217,7 +220,7 @@ CODE_REPORT_MINUTES <- 10
     if (!is.na(max_tokens) && max_tokens > 0) llm_max_tokens(max_tokens)
     # the power check tries the models of metacheck_llm_first_models first,
     # with this model as the fallback (llm_first.R)
-    llm_first_wrap("web")
+    llm_first_wrap("web", extra)
   } else if (.local() && !nzchar(Sys.getenv("OLLAMA_BASE_URL")) &&
              nzchar(Sys.getenv("MISTRAL_API_KEY"))) {
     # On the user's own computer, without Ollama set up: Mistral with the
@@ -1349,7 +1352,7 @@ do_job <- function(job_dir, keys = list()) {
   .check_time_options(database = isTRUE(job$database))
   tryCatch({
     if (job$kind == "repocheck") return(do_repocheck(job_dir, job))
-    .setup_llm()
+    .setup_llm(unlist(job$llm_checks))
 
     # 0. a PsyArXiv preprint: fetch its file (PDF, or a Word .docx), then go
     # on as for an uploaded file of that kind
