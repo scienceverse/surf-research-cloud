@@ -92,5 +92,5 @@ put site "$src/site"
 
 echo "files replaced or added: $changed"
 # a hash of the names and contents of all other files, apart from texts and tests
-echo "playbook $(git -C "$src" ls-tree -r HEAD | grep -v -P '\t(api|app|site|tests|docs)/|\t[^/]*\.md$' | sha1sum | cut -c1-12)"
+echo "playbook $(git -C "$src" ls-tree -r HEAD | awk -F'\t' '$2 !~ /^(api|app|site|tests|docs)\// && $2 !~ /^[^\/]*\.md$/' | sha1sum | cut -c1-12)"
 echo "installed $sha"

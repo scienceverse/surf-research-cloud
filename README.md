@@ -698,7 +698,8 @@ Three things change on the server, each in its own way:
 | What | How it reaches the server |
 |---|---|
 | metacheck and the installed modules | by themselves, within about 15 minutes of a new commit on GitHub (`metacheck-auto-update`) |
-| this repository (web interface, website, app, guard, settings) | only when `metacheck.yml` runs: by hand, or when SRC creates a workspace |
+| this repository's code: web interface (`api/`), paper report app (`app/`), website (`site/`) | by itself, within about 15 minutes of a new commit on `metacheck_component_ref` (`main`) of `metacheck_component_repo` (`metacheck-auto-update`, with `fetch-component-code.sh`); `metacheck_component_repo = none` switches this off. When the web interface does not answer with the new code, the previous code is put back and that commit is not tried again |
+| the rest of this repository (guard, services, settings, nginx, the playbook, the update scripts themselves) | only when `metacheck.yml` runs: by hand, or when SRC creates a workspace. The update's log says when such files changed |
 | the Scienceverse Database of the search API | by itself, every two hours (`scienceverse-api-update`) |
 
 ### Installing new versions by itself
