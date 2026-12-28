@@ -196,8 +196,8 @@ explain_error <- function(msg) {
       "you selected a valid .pdf file and try again."))
   }
   if (grepl("api[_ ]?key|unauthor|401|403", m)) {
-    return(paste0("The optional LLM power check could not authenticate with the ",
-      "provider. Please disable the LLM power check in the Options tab, or try ",
+    return(paste0("The optional LLM for the power, ethics and non-significant p-value checks could not authenticate with the ",
+      "provider. Please switch the LLM off in the Options tab, or try ",
       "the other provider."))
   }
   # default: show the original, but framed
@@ -581,7 +581,7 @@ ollama_problem <- function() {
     error = function(e) NULL)
   if (is.null(tags)) {
     return(sprintf(paste0("Ollama could not be reached at %s. Start Ollama on ",
-      "this computer, or switch off the LLM power check in the Options tab."), url))
+      "this computer, or switch the LLM off in the Options tab."), url))
   }
   names <- vapply(tags$models, function(m) m$name %||% "", character(1))
   if (!model %in% c(names, sub(":latest$", "", names))) {
@@ -694,10 +694,14 @@ options_tab <- tabItem(
     tags$hr(),
 
     ## --- Optional LLM power check ----------------------------------------
-    tags$h4("Optional: LLM power check"),
+    tags$h4("Optional: LLM for the power, ethics and non-significant p-value checks"),
     tags$p(
-      "The power-analysis check can optionally use a large language model to ",
-      "check whether power analyses report all the required information. ",
+      "The power, ethics and non-significant p-value checks can optionally use a ",
+      "large language model: to check whether power analyses report the required ",
+      "information, whether a paper needs an ethics statement and has one, and ",
+      "whether non-significant p-values are misinterpreted. The ethics and ",
+      "non-significant p-value checks were validated with the model gpt-oss:120b; ",
+      "the percentages in their reports may differ with another model. ",
       if (METACHECK_LOCAL) {
         "It uses the model that was set up when Metacheck was installed."
       } else {
@@ -712,7 +716,7 @@ options_tab <- tabItem(
       tags$a("Mistral's website", href = "https://console.mistral.ai/api-keys",
              target = "_blank"), "."
     ),
-    if (length(LLM_PROVIDERS)) checkboxInput("use_llm", tags$b("Use LLM power check"), value = FALSE),
+    if (length(LLM_PROVIDERS)) checkboxInput("use_llm", tags$b("Use the LLM for the power, ethics and non-significant p-value checks"), value = FALSE),
     if (length(LLM_PROVIDERS)) conditionalPanel(
       condition = "input.use_llm == true",
       tags$div(class = "llm-key-panel",
@@ -877,15 +881,15 @@ server <- function(input, output, session) {
 
     llm_use_text <- if (use_llm && identical(llm_provider()$model, LLM_PROVIDERS$local$model) &&
                         nzchar(LLM_FIRST_SERVER)) {
-      sprintf("\U0001F310 An LLM is enabled on %s (model %s) when a model runs there, otherwise on %s: model %s. The paragraphs about power analyses are used, and, when the model is gpt-oss:120b, also the sentences with non-significant p-values and the text that the ethics check reads; they are sent there.",
+      sprintf("\U0001F310 An LLM is enabled on %s (model %s) when a model runs there, otherwise on %s: model %s. The paragraphs about power analyses, the sentences with non-significant p-values and the text that the ethics check reads are used; they are sent there.",
               LLM_FIRST_SERVER, LLM_FIRST_MODELS,
               if (identical(llm_provider()$region, "server")) LLM_SERVER_NAME else HERE,
               sub("^[^/]+/", "", llm_provider()$model))
     } else if (use_llm && identical(llm_provider()$region, "local")) {
-      sprintf("\U0001F512 An LLM is enabled on %s: model %s. The paragraphs about power analyses are used, and, when the model is gpt-oss:120b, also the sentences with non-significant p-values and the text that the ethics check reads; they are not sent to an external provider.",
+      sprintf("\U0001F512 An LLM is enabled on %s: model %s. The paragraphs about power analyses, the sentences with non-significant p-values and the text that the ethics check reads are used; they are not sent to an external provider.",
               HERE, sub("^[^/]+/", "", llm_provider()$model))
     } else if (use_llm && identical(llm_provider()$region, "server")) {
-      sprintf("\U0001F310 An LLM is enabled on %s: model %s. The paragraphs about power analyses are used, and, when the model is gpt-oss:120b, also the sentences with non-significant p-values and the text that the ethics check reads; they are sent there.",
+      sprintf("\U0001F310 An LLM is enabled on %s: model %s. The paragraphs about power analyses, the sentences with non-significant p-values and the text that the ethics check reads are used; they are sent there.",
               llm_provider()$label, sub("^[^/]+/", "", llm_provider()$model))
     } else if (use_llm) {
       prov <- llm_provider()
@@ -901,10 +905,10 @@ server <- function(input, output, session) {
       } else {
         "This deployment has opted out of model training, so your text is not used to train models."
       }
-      sprintf("%s An LLM is enabled via %s: model %s. Only the power-related paragraphs are sent. %s %s",
+      sprintf("%s An LLM is enabled via %s: model %s. The paragraphs about power analyses, the sentences with non-significant p-values and the text that the ethics check reads are sent. %s %s",
               lock, prov$label, sub("^[^/]+/", "", prov$model), detail, training)
     } else {
-      "\U0001F512 No LLM is used (LLM power check is off)."
+      "\U0001F512 No LLM is used (the LLM for the power, ethics and non-significant p-value checks is off)."
     }
 
     tags$ul(
@@ -978,9 +982,9 @@ server <- function(input, output, session) {
     use_llm  <- isTRUE(input$use_llm)
     if (use_llm && !nzchar(Sys.getenv(prov$key_env))) {
       report_error(explain_error(paste0(
-        sprintf("The LLM power check is enabled for %s, but this server ", prov$label),
+        sprintf("The LLM is enabled for %s, but this server ", prov$label),
         sprintf("has no %s configured. Choose another provider or ", prov$key_env),
-        "disable the LLM power check.")))
+        "switch the LLM off.")))
       cleanup()
       return(invisible())
     }

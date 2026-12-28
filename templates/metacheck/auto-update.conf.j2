@@ -5,6 +5,10 @@ METACHECK_REF="{{ metacheck_ref }}"
 METACHECK_MODULES="{{ metacheck_modules }}"
 METACHECK_MODULES_DIR="{{ metacheck_modules_dir }}"
 COMPONENT_DIR="{{ metacheck_component_dir }}"
+# The component's own code (web interface, paper report app, website) is
+# brought from this repository and branch; "none" leaves it to the playbook.
+COMPONENT_REPO="{{ metacheck_component_repo }}"
+COMPONENT_REF="{{ metacheck_component_ref }}"
 API_PORT="{{ metacheck_api_port }}"
 # During an update no queued job starts (the web interface reads this file);
 # the update waits for the running jobs at most DRAIN_WAIT_MINUTES, and

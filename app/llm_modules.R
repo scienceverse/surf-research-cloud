@@ -4,9 +4,10 @@
 ## (decided by Daniel Lakens on 28 December 2026: the model is on by default
 ## for the checks that it makes more accurate; before, the checks in
 ## LLM_EXTRA_MODULES used it only for a job that asked for them with the field
-## `llm_checks`). The percentages of the checks in LLM_EXTRA_MODULES come from
-## a validation with one model, so they use the model only when it is that one
-## (LLM_EXTRA_MODEL); with any other model they work by rules. metacheck has
+## `llm_checks`). The checks in LLM_EXTRA_MODULES were validated with
+## gpt-oss:120b, and the percentages in their reports come from that model;
+## they use whichever model the job has (Daniel Lakens, 28 December 2026:
+## people run metacheck on their own computer with any model). metacheck has
 ## one switch for all checks (llm_use()), so this sets it at the start of every check (a trace on
 ## metacheck's module_run(), which runs every check, also the ones a module
 ## such as tue_datamanager_check runs itself): on for the checks listed here
@@ -15,14 +16,6 @@
 
 LLM_MODULES <- c("power")
 LLM_EXTRA_MODULES <- c("stat_p_nonsig", "ethics_check")
-LLM_EXTRA_MODEL <- "^([^/]+/)*gpt-oss:120b"
-
-# TRUE when the model (as llm_model() gives it, or its bare name) is the one
-# the checks in LLM_EXTRA_MODULES were validated with.
-llm_extra_model_ok <- function(model) {
-  is.character(model) && length(model) == 1 && grepl(LLM_EXTRA_MODEL, model)
-}
-
 # enabled: whether a model is available and wanted for this job at all.
 # extra: the checks of LLM_EXTRA_MODULES that may use the model (all of them,
 # unless the caller names fewer).
@@ -32,7 +25,7 @@ llm_only_for_listed_modules <- function(enabled, extra = LLM_EXTRA_MODULES) {
   # for a check
   hook <- bquote(metacheck::llm_use(.(isTRUE(enabled)) &&
     (isTRUE(module %in% .(LLM_MODULES)) ||
-       (isTRUE(module %in% .(extra)) && .(llm_extra_model_ok)(metacheck::llm_model())))))
+       isTRUE(module %in% .(extra)))))
   # metacheck's own calls (report(), report_module_run(), modules running
   # other modules) use the namespace's module_run(); a plain module_run() call
   # after library(metacheck) uses the attached package's copy, so both get it.

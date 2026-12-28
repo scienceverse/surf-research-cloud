@@ -135,9 +135,9 @@ if (requireNamespace("metacheck", quietly = TRUE)) {
   stopifnot(identical(r$res, ok), length(r$used) == 2, r$used[1] == GPU, r$used[2] == (before$base_url %||% "local"),
             r$log == "web\tlocal\tagain after big failed")
 
-  # 8. the checks a job asks for with llm_checks: on the GPU workspace's model
-  # only when it is the one they were validated with, otherwise with this
-  # server's settings, and not in the log
+  # 8. the checks of LLM_EXTRA_MODULES: on the GPU workspace's model, whichever
+  # it is, with this server's settings when the check stops there, and not in
+  # the log
   extra_check <- function(model, result = ok) {
     log <- tempfile()
     e <- load_with(METACHECK_LLM_GPU_URL = GPU, METACHECK_LLM_GPU_MODELS = model,
@@ -155,16 +155,14 @@ if (requireNamespace("metacheck", quietly = TRUE)) {
   local_url <- before$base_url %||% "local"
   r <- extra_check("gpt-oss:120b-capped")
   stopifnot(identical(r$res, ok), r$used == GPU, !r$log, identical(r$after, before$base_url))
+  # also with another model than the one they were validated with
   r <- extra_check("big")
-  stopifnot(identical(r$res, ok), r$used == local_url, !r$log)
+  stopifnot(identical(r$res, ok), r$used == GPU, !r$log)
   r <- extra_check("gpt-oss:120b-capped", simpleError("no connection"))
   stopifnot(identical(r$res, ok), r$used == c(GPU, local_url), identical(r$after, before$base_url))
 
   # 9. which checks have the model on, read at the start of a real check
   e <- load_with()
-  stopifnot(e$llm_extra_model_ok("vllm/gpt-oss:120b-capped"), e$llm_extra_model_ok("gpt-oss:120b"),
-            !e$llm_extra_model_ok("vllm/gpt-oss:20b"), !e$llm_extra_model_ok("vllm/qwen3.5:4b"),
-            !e$llm_extra_model_ok(NULL))
   on_for <- function(model, extra, enabled = TRUE) {
     e$llm_only_for_listed_modules(enabled, extra)
     on.exit(suppressMessages(untrace("module_run", where = asNamespace("metacheck"))))
@@ -181,10 +179,10 @@ if (requireNamespace("metacheck", quietly = TRUE)) {
             identical(on_for(gpt, both_extra), c("power", both_extra)),
             identical(on_for(gpt, "ethics_check"), c("power", "ethics_check")),
             identical(on_for(gpt, "repo_check"), "power"),
-            identical(on_for(qwen, both_extra), "power"),
+            identical(on_for(qwen, both_extra), c("power", both_extra)),
             length(on_for(gpt, both_extra, enabled = FALSE)) == 0)
   # without a list of its own, a job has the model on for all three checks
-  # (and with another model than the validated one, for the power check only)
+  # with any model
   on_default <- function(model) {
     e$llm_only_for_listed_modules(TRUE)
     on.exit(suppressMessages(untrace("module_run", where = asNamespace("metacheck"))))
@@ -196,7 +194,7 @@ if (requireNamespace("metacheck", quietly = TRUE)) {
     }, logical(1))]
   }
   stopifnot(identical(on_default(gpt), c("power", both_extra)),
-            identical(on_default(qwen), "power"))
+            identical(on_default(qwen), c("power", both_extra)))
   if (!is.null(before$model)) metacheck::llm_model(before$model)
 } else cat("metacheck is not installed: parts 6 to 9 skipped\n")
 cat("all tests passed\n")

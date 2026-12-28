@@ -1062,7 +1062,7 @@ function() {
 #* @param paper_url for report, check or convert, instead of a file: a link to the paper's file online (PDF, Word or XML, at most 50 MB), which the server downloads
 #* @param kind "report" (default), "check", "convert" or "repocheck"
 #* @param modules Comma-separated module names (optional; see GET /modules); for repocheck, one installed module to run on the .zip or link instead (see `installed` in GET /modules)
-#* @param llm_checks report and check: no longer needed. The checks stat_p_nonsig and ethics_check use the server's language model for every paper, when the model is gpt-oss:120b, the model they were validated with; the field is still accepted (stat_p_nonsig, ethics_check).
+#* @param llm_checks report and check: no longer needed. The checks stat_p_nonsig and ethics_check use the server's language model for every paper (they were validated with gpt-oss:120b); the field is still accepted (stat_p_nonsig, ethics_check).
 #* @param human_participants repocheck with an installed module: "true" or "false" when you know whether people took part or personal data was used (optional)
 #* @param report "true" to include the HTML report in a check result (optional)
 #* @param paper "true" to include the paper as converted (bibr JSON: its full text, sections, references, tables, ...) in a check result, as `paper` (optional, default false)
