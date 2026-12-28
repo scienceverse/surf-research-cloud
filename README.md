@@ -1597,10 +1597,7 @@ and in the web interface: the power check (`power`, `LLM_MODULES`) and the two c
 `LLM_EXTRA_MODULES`, `stat_p_nonsig` and `ethics_check` (since 28 December 2026; before, the
 two used it only for a job that asked with `llm_checks=stat_p_nonsig,ethics_check`, a field
 that the preprint sites still send and that is no longer needed). Every other check works by
-rules only, also when the model is available. The two use the model only when it is
-gpt-oss:120b (`LLM_EXTRA_MODEL`), the model they were validated with and from which the
-percentages in their reports come. When the GPU workspace is paused, or its model failed on
-the paper's power check, they work by rules. metacheck has one switch for all checks (`llm_use()`), so
+rules only, also when the model is available. The two were validated with gpt-oss:120b, from which the percentages in their reports come; they use whichever model the job has, as people run metacheck on their own computer with any model. metacheck has one switch for all checks (`llm_use()`), so
 `app/llm_modules.R` sets it at the start of every check, through a trace (an instruction
 R runs at the start of a function) on metacheck's `module_run()`, which runs every check,
 also the ones a module such as `tue_datamanager_check` runs itself: on for the checks in
@@ -1611,7 +1608,7 @@ most of an hour. Installed modules get no model at all in the web interface, als
 their own calls (the worker clears the model): `tue_datamanager_check` then checks the
 README by its headings and labels and drafts a revised README with `[TO ADD]` placeholders.
 To let another check use the model for every paper, add it to `LLM_MODULES`, or to
-`LLM_EXTRA_MODULES` when it should use only the model it was validated with.
+`LLM_EXTRA_MODULES`.
 
 The power check asks the model one question per paragraph that may describe a power
 analysis; the website shows these as "Extracting data (...) 1/2".

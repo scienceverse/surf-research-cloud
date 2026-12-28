@@ -170,14 +170,13 @@ llm_first_set <- function() length(llm_first_servers()) > 0
 }
 
 # One check of LLM_EXTRA_MODULES (llm_modules.R): on the model chosen for this
-# paper when that is the model these checks were validated with, otherwise
-# (and when the check stops with an error there) with this server's settings,
-# with which it works by rules. Not written to the log, which counts the
+# paper, and with this server's own model when none was chosen or when the
+# check stops with an error there. Not written to the log, which counts the
 # papers with a power check.
 .llm_first_run_extra <- function(run, paper, module, ...) {
   if (is.null(.llm_first$pick)) .llm_first$pick <- .llm_first_pick()
   model <- .llm_first$pick$model
-  if (is.null(model) || !llm_extra_model_ok(model)) return(run(paper, module, ...))
+  if (is.null(model)) return(run(paper, module, ...))
   .llm_first_use(model, .llm_first$pick$server)
   res <- tryCatch(run(paper, module, ...), error = function(e) e)
   .llm_first_restore(.llm_first$local)

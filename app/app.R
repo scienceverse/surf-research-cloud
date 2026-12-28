@@ -700,8 +700,8 @@ options_tab <- tabItem(
       "large language model: to check whether power analyses report the required ",
       "information, whether a paper needs an ethics statement and has one, and ",
       "whether non-significant p-values are misinterpreted. The ethics and ",
-      "non-significant p-value checks use it only when the model is gpt-oss:120b, ",
-      "the model they were validated with. ",
+      "non-significant p-value checks were validated with the model gpt-oss:120b; ",
+      "the percentages in their reports may differ with another model. ",
       if (METACHECK_LOCAL) {
         "It uses the model that was set up when Metacheck was installed."
       } else {
@@ -881,15 +881,15 @@ server <- function(input, output, session) {
 
     llm_use_text <- if (use_llm && identical(llm_provider()$model, LLM_PROVIDERS$local$model) &&
                         nzchar(LLM_FIRST_SERVER)) {
-      sprintf("\U0001F310 An LLM is enabled on %s (model %s) when a model runs there, otherwise on %s: model %s. The paragraphs about power analyses are used, and, when the model is gpt-oss:120b, also the sentences with non-significant p-values and the text that the ethics check reads; they are sent there.",
+      sprintf("\U0001F310 An LLM is enabled on %s (model %s) when a model runs there, otherwise on %s: model %s. The paragraphs about power analyses, the sentences with non-significant p-values and the text that the ethics check reads are used; they are sent there.",
               LLM_FIRST_SERVER, LLM_FIRST_MODELS,
               if (identical(llm_provider()$region, "server")) LLM_SERVER_NAME else HERE,
               sub("^[^/]+/", "", llm_provider()$model))
     } else if (use_llm && identical(llm_provider()$region, "local")) {
-      sprintf("\U0001F512 An LLM is enabled on %s: model %s. The paragraphs about power analyses are used, and, when the model is gpt-oss:120b, also the sentences with non-significant p-values and the text that the ethics check reads; they are not sent to an external provider.",
+      sprintf("\U0001F512 An LLM is enabled on %s: model %s. The paragraphs about power analyses, the sentences with non-significant p-values and the text that the ethics check reads are used; they are not sent to an external provider.",
               HERE, sub("^[^/]+/", "", llm_provider()$model))
     } else if (use_llm && identical(llm_provider()$region, "server")) {
-      sprintf("\U0001F310 An LLM is enabled on %s: model %s. The paragraphs about power analyses are used, and, when the model is gpt-oss:120b, also the sentences with non-significant p-values and the text that the ethics check reads; they are sent there.",
+      sprintf("\U0001F310 An LLM is enabled on %s: model %s. The paragraphs about power analyses, the sentences with non-significant p-values and the text that the ethics check reads are used; they are sent there.",
               llm_provider()$label, sub("^[^/]+/", "", llm_provider()$model))
     } else if (use_llm) {
       prov <- llm_provider()
@@ -905,7 +905,7 @@ server <- function(input, output, session) {
       } else {
         "This deployment has opted out of model training, so your text is not used to train models."
       }
-      sprintf("%s An LLM is enabled via %s: model %s. Only the power-related paragraphs are sent. %s %s",
+      sprintf("%s An LLM is enabled via %s: model %s. The paragraphs about power analyses, the sentences with non-significant p-values and the text that the ethics check reads are sent. %s %s",
               lock, prov$label, sub("^[^/]+/", "", prov$model), detail, training)
     } else {
       "\U0001F512 No LLM is used (the LLM for the power, ethics and non-significant p-value checks is off)."
