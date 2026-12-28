@@ -249,7 +249,7 @@ API (`metacheck_scienceverse_api=true`). The exact parameters are in
 | **`app/`** | this repository's edition of metacheck's paper report app, installed in `/srv/shiny-server/metacheck/` |
 | `app/app.R` | the app |
 | `app/bibr_client.R` | converts a PDF with a self-hosted bibr; also used by the web interface |
-| `app/llm_modules.R` | lets only the power check use the language model, and two more checks for jobs that ask for it (`llm_checks`); also used by the web interface |
+| `app/llm_modules.R` | lets only the power check, `stat_p_nonsig` and `ethics_check` use the language model; also used by the web interface |
 | `app/llm_first.R` | tries the model of a GPU workspace and then the models of another server (SPIKE-1) before the server's own; also used by the web interface |
 | `app/api_keys.R` | visitors' own API keys, and the notice when the server's key ran out |
 | `app/background_job.R` | runs each report in its own R process, so one report does not stop the app for other visitors |
@@ -1591,12 +1591,12 @@ ignored.
 
 ### Which checks use the language model
 
-Only the power check (`power`) uses the language model on this server by default, in the
-paper report app and in the web interface; every other check works by rules only, also when
-the model is available. A job of the web interface can ask for two more, the checks in
-`LLM_EXTRA_MODULES`: `llm_checks=stat_p_nonsig,ethics_check`. The preprint sites send this;
-the website and the app do not, as these checks send more of a paper to the model than the
-paragraphs about power that visitors are told about. The two use the model only when it is
+Three checks use the language model on this server for every paper, in the paper report app
+and in the web interface: the power check (`power`, `LLM_MODULES`) and the two checks in
+`LLM_EXTRA_MODULES`, `stat_p_nonsig` and `ethics_check` (since 28 December 2026; before, the
+two used it only for a job that asked with `llm_checks=stat_p_nonsig,ethics_check`, a field
+that the preprint sites still send and that is no longer needed). Every other check works by
+rules only, also when the model is available. The two use the model only when it is
 gpt-oss:120b (`LLM_EXTRA_MODEL`), the model they were validated with and from which the
 percentages in their reports come. When the GPU workspace is paused, or its model failed on
 the paper's power check, they work by rules. metacheck has one switch for all checks (`llm_use()`), so
@@ -1609,8 +1609,8 @@ use it are `codebook_check`, `data_check`, `repo_check`, `psychds_check` and
 most of an hour. Installed modules get no model at all in the web interface, also not for
 their own calls (the worker clears the model): `tue_datamanager_check` then checks the
 README by its headings and labels and drafts a revised README with `[TO ADD]` placeholders.
-To let another check use the model for every paper, add it to `LLM_MODULES`; only for jobs
-that ask for it, to `LLM_EXTRA_MODULES`.
+To let another check use the model for every paper, add it to `LLM_MODULES`, or to
+`LLM_EXTRA_MODULES` when it should use only the model it was validated with.
 
 The power check asks the model one question per paragraph that may describe a power
 analysis; the website shows these as "Extracting data (...) 1/2".

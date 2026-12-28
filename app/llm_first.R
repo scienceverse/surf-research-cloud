@@ -211,9 +211,9 @@ llm_first_set <- function() length(llm_first_servers()) > 0
 # where: "app" or "web", for the log. Wraps metacheck's module_run(), which
 # runs every check, also the ones that metacheck's report() and other modules
 # run, so the power check goes through .llm_first_run() wherever it is run
-# from. extra: the checks of LLM_EXTRA_MODULES that this job wants the model
-# for. Does nothing when no first models are set up, or when called again.
-llm_first_wrap <- function(where, extra = character(0)) {
+# from. extra: the checks of LLM_EXTRA_MODULES that may use the model (all of
+# them, unless the caller names fewer). Does nothing when no first models are set up, or when called again.
+llm_first_wrap <- function(where, extra = LLM_EXTRA_MODULES) {
   if (!llm_first_set() || isTRUE(.llm_first$wrapped)) return(invisible())
   .llm_first$where <- where
   .llm_first$local <- .llm_first_save()

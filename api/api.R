@@ -694,8 +694,9 @@ later::later(.scheduler, 1)
 
 # llm_checks: the checks that may use the language model besides the power
 # check (LLM_EXTRA_MODULES, llm_modules.R), as comma-separated names. Only for a
-# paper (report or check), and only when a job asks for them, because they send
-# more of the paper to the model than its paragraphs about power.
+# paper (report or check). Since 28 December 2026 these checks use the model
+# for every job (worker.R, .setup_llm()), so the field changes nothing; it is
+# still accepted because the preprint sites send it.
 .parse_llm_checks <- function(param, kind) {
   mods <- trimws(strsplit(param %||% "", ",")[[1]])
   mods <- unique(mods[nzchar(mods)])
@@ -1061,7 +1062,7 @@ function() {
 #* @param paper_url for report, check or convert, instead of a file: a link to the paper's file online (PDF, Word or XML, at most 50 MB), which the server downloads
 #* @param kind "report" (default), "check", "convert" or "repocheck"
 #* @param modules Comma-separated module names (optional; see GET /modules); for repocheck, one installed module to run on the .zip or link instead (see `installed` in GET /modules)
-#* @param llm_checks report and check: comma-separated checks that may use the server's language model besides the power check: stat_p_nonsig, ethics_check (optional, default none). They send more of the paper to the model than its paragraphs about power, and use it only when it is gpt-oss:120b, the model they were validated with; otherwise they work by rules
+#* @param llm_checks report and check: no longer needed. The checks stat_p_nonsig and ethics_check use the server's language model for every paper, when the model is gpt-oss:120b, the model they were validated with; the field is still accepted (stat_p_nonsig, ethics_check).
 #* @param human_participants repocheck with an installed module: "true" or "false" when you know whether people took part or personal data was used (optional)
 #* @param report "true" to include the HTML report in a check result (optional)
 #* @param paper "true" to include the paper as converted (bibr JSON: its full text, sections, references, tables, ...) in a check result, as `paper` (optional, default false)
