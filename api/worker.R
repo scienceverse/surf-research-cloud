@@ -203,9 +203,10 @@ CODE_REPORT_MINUTES <- 10
   if (identical(Sys.getenv("METACHECK_SANDBOX"), "process")) "process" else "docker"
 }
 
-# extra: the job's `llm_checks`, checks that may use the model besides the
-# power check (LLM_EXTRA_MODULES, llm_modules.R)
-.setup_llm <- function(extra = character(0)) {
+# extra: the checks that may use the model besides the power check: all of
+# LLM_EXTRA_MODULES (llm_modules.R) for every job. A job's field `llm_checks`,
+# which the preprint sites send, is still accepted and no longer needed.
+.setup_llm <- function(extra = LLM_EXTRA_MODULES) {
   llm_cache(FALSE)
   if (nzchar(Sys.getenv("OLLAMA_BASE_URL")) && nzchar(Sys.getenv("METACHECK_LLM_MODEL")) &&
       (!.local() || .ollama_ready())) {
@@ -1352,7 +1353,7 @@ do_job <- function(job_dir, keys = list()) {
   .check_time_options(database = isTRUE(job$database))
   tryCatch({
     if (job$kind == "repocheck") return(do_repocheck(job_dir, job))
-    .setup_llm(unlist(job$llm_checks))
+    .setup_llm()
 
     # 0. a PsyArXiv preprint: fetch its file (PDF, or a Word .docx), then go
     # on as for an uploaded file of that kind

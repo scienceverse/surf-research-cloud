@@ -349,7 +349,7 @@ paper_job <- function(pdf_path, tmp, convert_args, use_crossref, modules,
 
   # This process's own LLM setting; the API keys come from the app's process
   # environment, which this process inherits. Only the checks in LLM_MODULES
-  # (the power check) use the model; see llm_modules.R.
+  # (the power check) and LLM_EXTRA_MODULES use the model; see llm_modules.R.
   llm_only_for_listed_modules(use_llm)
   # metacheck caches model answers, including the paragraphs sent, on disk in
   # the working directory (this app's folder). The app promises not to store
@@ -877,15 +877,15 @@ server <- function(input, output, session) {
 
     llm_use_text <- if (use_llm && identical(llm_provider()$model, LLM_PROVIDERS$local$model) &&
                         nzchar(LLM_FIRST_SERVER)) {
-      sprintf("\U0001F310 An LLM is enabled on %s (model %s) when a model runs there, otherwise on %s: model %s. Only the power-related paragraphs are used, and sent there.",
+      sprintf("\U0001F310 An LLM is enabled on %s (model %s) when a model runs there, otherwise on %s: model %s. The paragraphs about power analyses are used, and, when the model is gpt-oss:120b, also the sentences with non-significant p-values and the text that the ethics check reads; they are sent there.",
               LLM_FIRST_SERVER, LLM_FIRST_MODELS,
               if (identical(llm_provider()$region, "server")) LLM_SERVER_NAME else HERE,
               sub("^[^/]+/", "", llm_provider()$model))
     } else if (use_llm && identical(llm_provider()$region, "local")) {
-      sprintf("\U0001F512 An LLM is enabled on %s: model %s. Only the power-related paragraphs are used, and they are not sent to an external provider.",
+      sprintf("\U0001F512 An LLM is enabled on %s: model %s. The paragraphs about power analyses are used, and, when the model is gpt-oss:120b, also the sentences with non-significant p-values and the text that the ethics check reads; they are not sent to an external provider.",
               HERE, sub("^[^/]+/", "", llm_provider()$model))
     } else if (use_llm && identical(llm_provider()$region, "server")) {
-      sprintf("\U0001F310 An LLM is enabled on %s: model %s. Only the power-related paragraphs are sent there.",
+      sprintf("\U0001F310 An LLM is enabled on %s: model %s. The paragraphs about power analyses are used, and, when the model is gpt-oss:120b, also the sentences with non-significant p-values and the text that the ethics check reads; they are sent there.",
               llm_provider()$label, sub("^[^/]+/", "", llm_provider()$model))
     } else if (use_llm) {
       prov <- llm_provider()

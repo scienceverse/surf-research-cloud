@@ -183,6 +183,20 @@ if (requireNamespace("metacheck", quietly = TRUE)) {
             identical(on_for(gpt, "repo_check"), "power"),
             identical(on_for(qwen, both_extra), "power"),
             length(on_for(gpt, both_extra, enabled = FALSE)) == 0)
+  # without a list of its own, a job has the model on for all three checks
+  # (and with another model than the validated one, for the power check only)
+  on_default <- function(model) {
+    e$llm_only_for_listed_modules(TRUE)
+    on.exit(suppressMessages(untrace("module_run", where = asNamespace("metacheck"))))
+    metacheck::llm_model(model)
+    checks <- c("power", "stat_p_nonsig", "ethics_check", "repo_check")
+    checks[vapply(checks, function(m) {
+      try(metacheck::module_run("no paper", m), silent = TRUE)
+      metacheck::llm_use()
+    }, logical(1))]
+  }
+  stopifnot(identical(on_default(gpt), c("power", both_extra)),
+            identical(on_default(qwen), "power"))
   if (!is.null(before$model)) metacheck::llm_model(before$model)
 } else cat("metacheck is not installed: parts 6 to 9 skipped\n")
 cat("all tests passed\n")
