@@ -213,6 +213,10 @@
     metacheck_shiny_port: 3838
     metacheck_api_port: 2005
     metacheck_component_dir: /opt/metacheck-component
+    # The automatic update also brings this repository's own code (api/, app/,
+    # site/) from GitHub; "none" as repository leaves that to the playbook.
+    metacheck_component_repo: scienceverse/surf-research-cloud
+    metacheck_component_ref: main
     # installed modules (METACHECK_MODULES_DIR), readable by the shiny user
     metacheck_modules_dir: /opt/metacheck-component/modules
     metacheck_log_dir: /var/log/metacheck
@@ -1328,6 +1332,25 @@
     # ------------------------------------------------------------------
     # Installing new versions by itself (metacheck_auto_update)
     # ------------------------------------------------------------------
+    - name: Install the command that brings the component's own code
+      ansible.builtin.copy:
+        src: files/metacheck/fetch-component-code.sh
+        dest: "{{ metacheck_component_dir }}/bin/fetch-component-code.sh"
+        owner: root
+        group: root
+        mode: "0755"
+
+    # This run put its own copy of the code on the server, of a commit the
+    # server cannot know: the automatic update brings the branch's newest
+    # commit at its next run.
+    - name: Forget which commit of the component's code was brought last
+      ansible.builtin.file:
+        path: "{{ metacheck_component_dir }}/{{ item }}"
+        state: absent
+      loop:
+        - code-sha
+        - code-sha-failed
+
     - name: Install the automatic update command
       ansible.builtin.copy:
         src: files/metacheck/metacheck-auto-update

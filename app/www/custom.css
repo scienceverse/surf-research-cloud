@@ -164,7 +164,7 @@ input[type="checkbox"], input[type="radio"] {
   font-weight: 600;
 }
 
-/* LLM key panel revealed when the "Use LLM power check" toggle is on */
+/* LLM key panel revealed when the "Use the LLM ..." toggle is on */
 .llm-key-panel {
   border-left: 3px solid var(--green);
   padding: 0.2em 0 0.2em 0.9em;
