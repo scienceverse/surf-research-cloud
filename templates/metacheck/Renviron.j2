@@ -76,6 +76,12 @@ METACHECK_LLM_GPU_NAME="{{ metacheck_llm_gpu_name_value | replace('"', '') }}"
 {% if metacheck_llm_first_url != 'none' or metacheck_llm_gpu_url != 'none' %}
 METACHECK_LLM_FIRST_LOG=/var/lib/metacheck-watch/llm-first.log
 {% endif %}
+{% if metacheck_regcheck_on | bool %}
+
+# RegCheck on this workspace (metacheck_regcheck), for the module reg_check. It
+# uses the first of METACHECK_LLM_GPU_MODELS.
+REGCHECK_BASE_URL=http://127.0.0.1:{{ metacheck_regcheck_port }}
+{% endif %}
 
 # Modules installed from GitHub (metacheck_modules, metacheck::module_install()),
 # which the app and the web interface find by name.

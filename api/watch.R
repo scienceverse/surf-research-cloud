@@ -74,6 +74,12 @@ if (nzchar(docx) && !answers(paste0(docx, "/health"))) {
     "LibreOffice, the program that turns Word files into PDFs, does not answer,",
     "so uploaded Word files cannot be checked."))
 }
+regcheck <- Sys.getenv("REGCHECK_BASE_URL")
+if (nzchar(regcheck) && !answers(regcheck)) {
+  problems <- c(problems, regcheck = paste(
+    "RegCheck, the program that compares papers with their preregistrations,",
+    "does not answer, so the check reg_check fails."))
+}
 llm <- Sys.getenv("OLLAMA_BASE_URL")
 if (nzchar(llm) && nzchar(local_model)) {
   key <- Sys.getenv("VLLM_API_KEY")

@@ -114,6 +114,15 @@ ALLOWED_MODULES <- c(
   if (isTRUE(tryCatch("scale_check" %in% metacheck::module_list()$name, error = function(e) FALSE))) "scale_check",
   "ethics_check"
 )
+# Modules a job may name in `modules`, but that are listed nowhere: not in GET
+# /modules, from which the website makes its list of checks, and not in error
+# messages. reg_check is not ready for visitors (Daniel Lakens, 30 December
+# 2026). It needs a RegCheck server on this workspace (metacheck_regcheck) and a
+# metacheck that can use it.
+UNLISTED_MODULES <- c(
+  if (nzchar(Sys.getenv("REGCHECK_BASE_URL")) &&
+      utils::packageVersion("metacheck") >= "0.6.2.22") "reg_check"
+)
 # Default: the modules that need no other online service, so a report is quick.
 DEFAULT_MODULES <- c(
   "power", "marginal", "stat_check", "stat_p_exact",
@@ -385,7 +394,9 @@ running <- new.env()          # job id -> callr process
 .job_timeout <- function(id) {
   job <- .read_job(id)
   if (isTRUE(job$database)) DATABASE_TIMEOUT_MINUTES
-  else if (isTRUE(job$run_code) || isTRUE(job$rocrate)) SANDBOX_TIMEOUT_MINUTES + JOB_GRACE_MINUTES
+  # reg_check: its comparisons may take 30 minutes (llm_first.R, REGCHECK_MINUTES)
+  else if (isTRUE(job$run_code) || isTRUE(job$rocrate) ||
+           "reg_check" %in% unlist(job$modules)) SANDBOX_TIMEOUT_MINUTES + JOB_GRACE_MINUTES
   else JOB_TIMEOUT_MINUTES
 }
 
@@ -683,7 +694,7 @@ later::later(.scheduler, 1)
 
 .parse_modules <- function(param) {
   mods <- if (!is.null(param) && nzchar(param)) trimws(strsplit(param, ",")[[1]]) else DEFAULT_MODULES
-  bad <- setdiff(mods, ALLOWED_MODULES)
+  bad <- setdiff(mods, c(ALLOWED_MODULES, UNLISTED_MODULES))
   if (length(bad)) {
     stop(sprintf("Unknown or not allowed modules: %s. Allowed: %s",
                  paste(bad, collapse = ", "), paste(ALLOWED_MODULES, collapse = ", ")),
