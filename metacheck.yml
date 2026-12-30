@@ -110,6 +110,12 @@
       metacheck_llm_gpu_models: "none"
       metacheck_llm_gpu_api_key: "none"
       metacheck_llm_gpu_name: "none"
+      # RegCheck, for the module reg_check, which compares a paper with its
+      # preregistration (tasks/regcheck.yml). "auto" = installed when there is a
+      # GPU workspace (above), a local Ollama for the embedding model, and
+      # Docker (metacheck_run_code); "none" = not. A check runs it only when a
+      # job asks for reg_check.
+      metacheck_regcheck: "auto"
       metacheck_mistral_api_key: "none"
       metacheck_groq_api_key: "none"
       metacheck_max_upload: "100M"
@@ -204,6 +210,10 @@
     # Gotenberg's image with LibreOffice only, for metacheck_docx_converter =
     # local (about 0.45 GB)
     metacheck_docx_image: "gotenberg/gotenberg:8.38.1-libreoffice"
+    # RegCheck (metacheck_regcheck): its port, and the embedding model it was
+    # tried with (1.2 GB)
+    metacheck_regcheck_port: 8002
+    metacheck_regcheck_embedding_model: "bge-m3"
     metacheck_sandbox_images:
       - ghcr.io/scienceverse/metacheck_r_large:latest
       - ghcr.io/scienceverse/metacheck_py_large:latest
@@ -457,6 +467,7 @@
           - metacheck_llm_first_url == 'none' or metacheck_llm_first_models != 'none'
           - metacheck_llm_gpu_url == 'none' or metacheck_llm_gpu_url is regex('^https?://[^/]+')
           - metacheck_llm_gpu_url == 'none' or metacheck_llm_gpu_models != 'none'
+          - metacheck_regcheck in ['auto', 'none']
         fail_msg: >-
           metacheck_llm must be ollama, ollama-cpu, bibr, url or none; with url,
           metacheck_llm_url must be an address such as
@@ -465,6 +476,7 @@
           metacheck_llm_first_url must be none or an address, with
           metacheck_llm_first_models set; and the same for
           metacheck_llm_gpu_url and metacheck_llm_gpu_models.
+          metacheck_regcheck must be auto or none.
 
     - name: Decide on the local model
       ansible.builtin.set_fact:
@@ -589,6 +601,12 @@
               ('No model: ' ~ ('metacheck_llm is none' if metacheck_llm == 'none' else 'no GPU and no bibr workspace on the private network') ~
                '. The LLM power check in the app can still use a cloud provider.')) }}
       when: not (metacheck_local_llm | bool)
+
+    - name: Decide on RegCheck
+      ansible.builtin.set_fact:
+        metacheck_regcheck_on: >-
+          {{ metacheck_regcheck == 'auto' and metacheck_llm_gpu_url != 'none'
+             and (metacheck_local_llm | bool) and (metacheck_run_code | bool) }}
 
     # For model files, and for the web interface's job folders (uploads of up
     # to 500 MB, unpacked to up to 1000 MB).
@@ -1094,6 +1112,10 @@
     - name: Run LibreOffice for Word files (metacheck_docx_converter = local)
       ansible.builtin.include_tasks: tasks/docx.yml
       when: metacheck_docx_local | bool
+
+    - name: Run RegCheck for the module reg_check (metacheck_regcheck)
+      ansible.builtin.include_tasks: tasks/regcheck.yml
+      when: metacheck_regcheck_on | bool
 
     # ------------------------------------------------------------------
     # Web interface (api/): PDF or bibr JSON in, report out

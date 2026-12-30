@@ -208,6 +208,7 @@ API (`metacheck_scienceverse_api=true`). The exact parameters are in
 | `tasks/sandbox.yml` | Docker with user remapping, the 60 GB sandbox file system, the jobs' packages folder, the guard and its sudo rule, the jobs' `docker` command, the timer that stops overdue containers, and the sandbox images |
 | `tasks/grobid.yml` | GROBID on the workspace in Docker (service `metacheck-grobid`, `127.0.0.1:8070`), for `metacheck_grobid_url=local` |
 | `tasks/docx.yml` | LibreOffice (in Gotenberg's image) in Docker (service `metacheck-docx`, `127.0.0.1:3000`), for `metacheck_docx_converter=local` |
+| `tasks/regcheck.yml` | RegCheck in Docker (service `metacheck-regcheck`, `127.0.0.1:8002`) and its embedding model in Ollama, for `metacheck_regcheck=auto` |
 | `tasks/scienceverse_api.yml` | the Scienceverse Database search API: Python 3.12, Datasette and its MCP plugin, the services, the update timer and the nginx location |
 | **`templates/`** | files the playbooks fill in with the parameters (Jinja2 templates, `.j2`) |
 | `templates/metacheck/Renviron.j2` | `/home/shiny/.Renviron`: every setting the app, the web interface, its jobs and the timers read (bibr address and token, GROBID, LibreOffice, model, keys, folders, Discord, mail) |
@@ -271,7 +272,7 @@ API (`metacheck_scienceverse_api=true`). The exact parameters are in
 | **`tests/`** | tests (see [21](#21-tests)) |
 | `tests/test-database.R` | jobs with `database=true`: the fields, the time limits, the storing on pCloud |
 | `tests/test-files-zip.R` | `files.zip` of a check with `keep_files`: only the downloaded files the checks need and the files the code made; links are not followed (needs Linux and metacheck 0.6.1.13 or later) |
-| `tests/test-llm-first.R` | the GPU workspace and the models tried first: the order in which they are asked, a paused workspace, the fallback |
+| `tests/test-llm-first.R` | the GPU workspace and the models tried first: the order in which they are asked, a paused workspace, the fallback; `reg_check` when the GPU workspace is paused |
 | `tests/test-repocheck-inputs.R` | links, DOIs, `input_source`, hiding secrets in addresses, staging of uploads, time limits |
 | `tests/guard/run.sh`, `capture.R`, `replay.py`, `bin/docker` | checks that the guard lets through the Docker commands a metacheck version sends, and still refuses what it must |
 
@@ -457,6 +458,7 @@ defaults. Its secrets stay in `/etc/bibr/` across runs.
 | `metacheck_llm_gpu_models` | `none` | with `metacheck_llm_gpu_url`: the models to try, in order, separated by commas (required with an address) |
 | `metacheck_llm_gpu_api_key` | `none` | with `metacheck_llm_gpu_url`: that workspace's key; `none` = no key |
 | `metacheck_llm_gpu_name` | `none` | with `metacheck_llm_gpu_url`: the name the app shows for it; `none` = "SURF's GPU workspace" |
+| `metacheck_regcheck` | `auto` | `auto` = RegCheck on this workspace for the module `reg_check`, when there is a GPU workspace (`metacheck_llm_gpu_url`), a local model (`ollama` or `ollama-cpu`) and `metacheck_run_code`; `none` = not (see [Comparing a paper with its preregistration](#comparing-a-paper-with-its-preregistration)) |
 | `metacheck_mistral_api_key`, `metacheck_groq_api_key` | `none` | keys for the paper report app's optional cloud model providers |
 | `metacheck_max_upload` | `100M` | the largest upload nginx accepts at the paper report app (`/metacheck/`); the web interface has its own fixed limits |
 | `metacheck_public` | `false` | `true` opens the website, the app and the web interface to anyone, without the SRAM login (see [14](#14-opening-the-servers-to-anyone)) |
@@ -659,6 +661,7 @@ service at set times.
 | `metacheck-api` | 127.0.0.1:2005 | the web interface (runs as `shiny`) |
 | `metacheck-grobid` | 127.0.0.1:8070 | GROBID in Docker, at most 6 GB of memory |
 | `metacheck-docx` | 127.0.0.1:3000 | LibreOffice (Gotenberg) in Docker, at most 2 GB of memory |
+| `metacheck-regcheck` | 127.0.0.1:8002 | RegCheck in Docker, at most 1 GB of memory |
 | `ollama` | 127.0.0.1:11434, or 172.17.0.1:11434 | the language model |
 | `scienceverse-api` | 127.0.0.1:8001 | Datasette (runs as `scienceverse-api`, at most 4 GB of memory) |
 | `docker` | | Docker |
@@ -1782,6 +1785,29 @@ metacheck_llm_gpu_name=SURF's GPU workspace
   it does not answer is not reported as a problem.
 
 Tests: `Rscript tests/test-llm-first.R`.
+
+### Comparing a paper with its preregistration
+
+The module `reg_check` compares a paper with its preregistration through
+[RegCheck](https://github.com/JamieCummins/regcheck). `tasks/regcheck.yml` runs the
+RegCheck server that comes with metacheck as the service `metacheck-regcheck`. It is not
+ready for visitors: it runs only when a job sent to `POST /api/jobs` names `reg_check` in
+`modules`, and it is not in the website, the paper report app or `GET /api/modules`
+(`UNLISTED_MODULES`, `api/api.R`). There is no key: anyone who knows the name can ask for it.
+
+- The language model is the first of `metacheck_llm_gpu_models`, on the GPU workspace.
+  When that workspace is paused, `reg_check` reports that the comparison was not done;
+  the other checks go on. The workspace's own model is not used: it reads at most 16,384
+  tokens at a time, and a question of RegCheck was 23,000 tokens on average for a paper
+  with a long registration.
+- The embedding model (`bge-m3`) runs in this workspace's Ollama. No text leaves SURF.
+- All comparisons of one job together may take 30 minutes (`REGCHECK_MINUTES`,
+  `app/llm_first.R`), and such a job may take 70 minutes instead of 30.
+- The judgements are often wrong: of 90 judgements by gpt-oss:120b-capped, 48 were
+  correct (graded by an AI model, not by a person). They are passages to read.
+- The image is built from the installed metacheck when the playbook runs, so a newer
+  RegCheck in metacheck needs a playbook run. The settings, with the GPU workspace's
+  key, are in `/etc/metacheck-regcheck.env` (root only).
 
 ### The SPIKE relay
 

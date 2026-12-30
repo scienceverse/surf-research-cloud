@@ -196,5 +196,46 @@ if (requireNamespace("metacheck", quietly = TRUE)) {
   stopifnot(identical(on_default(gpt), c("power", both_extra)),
             identical(on_default(qwen), c("power", both_extra)))
   if (!is.null(before$model)) metacheck::llm_model(before$model)
-} else cat("metacheck is not installed: parts 6 to 9 skipped\n")
+
+  # 10. reg_check: only on the first model of the GPU workspace, with an
+  # explanation when it is paused or lists other models, and with one time
+  # limit for all comparisons of a job
+  ns <- asNamespace("metacheck")
+  compare_before <- get("regcheck_compare", envir = ns)
+  put <- function(f) {
+    for (w in list(ns, as.environment("package:metacheck"))) {
+      locked <- bindingIsLocked("regcheck_compare", w)
+      if (locked) unlockBinding("regcheck_compare", w)
+      assign("regcheck_compare", f, envir = w)
+      if (locked) lockBinding("regcheck_compare", w)
+    }
+  }
+  library(metacheck)
+  compare <- function(e, minutes, answers, times = 1, takes = 0) {
+    limits <- numeric(0)
+    put(function(paper_text, ..., timeout) { limits <<- c(limits, timeout); Sys.sleep(takes); "compared" })
+    on.exit(put(compare_before))
+    e$regcheck_on_gpu(minutes)
+    res <- httr2::with_mocked_responses(function(req) {
+      a <- answers[[req$url]]
+      if (is.null(a)) stop("no connection") else a
+    }, vapply(seq_len(times), function(i)
+      tryCatch(regcheck_compare("text"), error = conditionMessage), ""))
+    list(res = res, limits = limits)
+  }
+  e <- load_with(both)
+  gpu_on <- setNames(list(models(big = NA, small = NA)), paste0(GPU, "/models"))
+  Sys.setenv(REGCHECK_BASE_URL = "http://127.0.0.1:8002")
+  r <- compare(e, 30, gpu_on)
+  stopifnot(r$res == "compared", r$limits == 1800)
+  r <- compare(e, 30, list())                                  # paused
+  stopifnot(grepl("on the GPU, cannot be reached now", r$res), !length(r$limits))
+  r <- compare(e, 30, setNames(list(models(small = NA)), paste0(GPU, "/models")))
+  stopifnot(grepl("cannot be reached now", r$res), !length(r$limits))
+  r <- compare(e, 32 / 60, gpu_on, times = 2, takes = 3)       # the time is shared
+  stopifnot(r$res[1] == "compared", grepl("were over", r$res[2]), length(r$limits) == 1)
+  Sys.setenv(REGCHECK_BASE_URL = "")
+  e$regcheck_on_gpu()
+  stopifnot(identical(get("regcheck_compare", envir = ns), compare_before))
+} else cat("metacheck is not installed: parts 6 to 10 skipped\n")
 cat("all tests passed\n")

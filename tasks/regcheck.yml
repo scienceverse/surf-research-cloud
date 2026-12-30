@@ -1,0 +1,116 @@
+# RegCheck on this workspace (metacheck_regcheck), for metacheck's module
+# reg_check, which compares a paper with its preregistration: the RegCheck
+# server that comes with metacheck (inst/regcheck), in Docker as the service
+# metacheck-regcheck, reachable only from this workspace (127.0.0.1:8002), with
+# at most 1G of memory. The language model is the first model of the GPU
+# workspace (metacheck_llm_gpu_*); the embedding model, with which RegCheck
+# finds the passages to compare, runs in this workspace's own Ollama, because
+# the GPU workspace shares only its language model.
+#
+# The image is built from the installed metacheck, so a newer RegCheck in
+# metacheck comes with the next playbook run.
+#
+# Expects: ollama_url, metacheck_llm_gpu_*, metacheck_regcheck_port,
+# metacheck_regcheck_embedding_model. Needs Docker, which tasks/sandbox.yml
+# installs.
+
+- name: Check for Docker
+  ansible.builtin.stat:
+    path: /usr/bin/docker
+  register: regcheck_docker
+
+- name: Find the RegCheck server in the installed metacheck
+  ansible.builtin.command: Rscript -e 'cat(dirname(system.file("regcheck", "local_server.py", package = "metacheck")))'
+  register: regcheck_dir
+  changed_when: false
+
+- name: Note why RegCheck is not installed
+  ansible.builtin.debug:
+    msg: >-
+      RegCheck is not installed: it needs Docker (metacheck_run_code = true) and
+      metacheck 0.6.2.22 or later. The module reg_check then reports that its
+      comparison failed.
+  when: not regcheck_docker.stat.exists or not regcheck_dir.stdout.startswith('/')
+
+- name: RegCheck in Docker
+  when: regcheck_docker.stat.exists and regcheck_dir.stdout.startswith('/')
+  block:
+    - name: Download the embedding model {{ metacheck_regcheck_embedding_model }}
+      ansible.builtin.uri:
+        url: "{{ ollama_url }}/api/pull"
+        method: POST
+        body_format: json
+        body:
+          name: "{{ metacheck_regcheck_embedding_model }}"
+          stream: false
+        timeout: 3600
+      register: regcheck_pull
+      until: regcheck_pull.status == 200 and (regcheck_pull.json.status | default('')) == 'success'
+      retries: 4
+      delay: 30
+      changed_when: false
+
+    - name: Build the RegCheck image
+      ansible.builtin.command: docker build -q -t metacheck-regcheck {{ regcheck_dir.stdout }}
+      register: regcheck_build
+      changed_when: false
+      retries: 2
+      delay: 30
+      until: regcheck_build.rc == 0
+
+    # with the GPU workspace's key, so readable by root only
+    - name: Write RegCheck's settings
+      ansible.builtin.copy:
+        dest: /etc/metacheck-regcheck.env
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          OLLAMA_BASE_URL={{ metacheck_llm_gpu_url_value }}
+          OLLAMA_MODEL={{ metacheck_llm_gpu_models.split(',') | first | trim }}
+          OLLAMA_API_KEY={{ metacheck_llm_gpu_api_key if metacheck_llm_gpu_api_key != 'none' else '' }}
+          OLLAMA_EMBEDDING_BASE_URL={{ ollama_url }}
+          OLLAMA_EMBEDDING_MODEL={{ metacheck_regcheck_embedding_model }}
+      no_log: true
+      register: regcheck_env
+
+    - name: Install the RegCheck service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/metacheck-regcheck.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by the metacheck SURF Research Cloud component.
+          # image: {{ regcheck_build.stdout }}
+          [Unit]
+          Description=RegCheck for metacheck's reg_check (127.0.0.1:{{ metacheck_regcheck_port }})
+          After=docker.service
+          Requires=docker.service
+          [Service]
+          ExecStartPre=-/usr/bin/docker rm -f metacheck-regcheck
+          ExecStart=/usr/bin/docker run --rm --name metacheck-regcheck --init --pull never \
+            -p 127.0.0.1:{{ metacheck_regcheck_port }}:8000 --memory 1g --memory-swap 1g --ulimit core=0 \
+            --cap-drop ALL --read-only --tmpfs /tmp \
+            --env-file /etc/metacheck-regcheck.env metacheck-regcheck
+          ExecStop=/usr/bin/docker stop --time 10 metacheck-regcheck
+          Restart=always
+          RestartSec=10
+          [Install]
+          WantedBy=multi-user.target
+      register: regcheck_service
+
+    - name: Enable and (re)start RegCheck
+      ansible.builtin.systemd:
+        name: metacheck-regcheck
+        enabled: true
+        daemon_reload: true
+        state: "{{ 'restarted' if (regcheck_service.changed or regcheck_env.changed) else 'started' }}"
+
+    - name: Wait for RegCheck to answer
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ metacheck_regcheck_port }}/"
+      register: regcheck_up
+      until: regcheck_up.status == 200
+      retries: 30
+      delay: 3

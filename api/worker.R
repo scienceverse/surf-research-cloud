@@ -1354,6 +1354,7 @@ do_job <- function(job_dir, keys = list()) {
   tryCatch({
     if (job$kind == "repocheck") return(do_repocheck(job_dir, job))
     .setup_llm()
+    if ("reg_check" %in% unlist(job$modules)) regcheck_on_gpu()
 
     # 0. a PsyArXiv preprint: fetch its file (PDF, or a Word .docx), then go
     # on as for an uploaded file of that kind

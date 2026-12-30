@@ -240,3 +240,47 @@ llm_first_wrap <- function(where, extra = LLM_EXTRA_MODULES) {
   .llm_first$wrapped <- TRUE
   invisible()
 }
+
+# ---- reg_check ----------------------------------------------------------------
+# metacheck's reg_check compares a paper with its preregistration through the
+# RegCheck server of this workspace (REGCHECK_BASE_URL, tasks/regcheck.yml),
+# which uses the first of LLM_GPU_MODELS and no other: this server's own model
+# reads at most 16,384 tokens at a time, and a question of RegCheck was 23,000
+# tokens on average for a paper with a long registration. So each comparison
+# first asks whether that model can be reached, and stops with an explanation
+# when it cannot, which reg_check reports.
+# All comparisons of one job together get REGCHECK_MINUTES: a job that takes
+# too long is stopped, and the results of its other checks are then lost.
+REGCHECK_MINUTES <- 30
+
+# Call once per job; does nothing without a RegCheck server.
+regcheck_on_gpu <- function(minutes = REGCHECK_MINUTES) {
+  if (!nzchar(Sys.getenv("REGCHECK_BASE_URL"))) return(invisible())
+  ns <- asNamespace("metacheck")
+  if (!exists("regcheck_compare", envir = ns, inherits = FALSE)) return(invisible())
+  compare <- get("regcheck_compare", envir = ns)
+  left <- minutes * 60
+  limited <- function(...) {
+    if (left < 30) {
+      stop("the ", minutes, " minutes that a job may use for comparisons were over", call. = FALSE)
+    }
+    gpu <- Filter(function(s) identical(s$key_env, "METACHECK_LLM_GPU_KEY"), llm_first_servers())
+    pick <- if (length(gpu)) .llm_first_pick_on(gpu[[1]])
+    if (!identical(pick$model, LLM_GPU_MODELS[1])) {
+      stop("the language model for these comparisons, on ", LLM_GPU_NAME,
+           ", cannot be reached now; it is not always switched on. Try again later", call. = FALSE)
+    }
+    start <- Sys.time()
+    on.exit(left <<- left - as.numeric(difftime(Sys.time(), start, units = "secs")))
+    compare(..., timeout = left)
+  }
+  places <- list(ns)
+  if ("package:metacheck" %in% search()) places <- c(places, list(as.environment("package:metacheck")))
+  for (where in places) {
+    locked <- bindingIsLocked("regcheck_compare", where)
+    if (locked) unlockBinding("regcheck_compare", where)
+    assign("regcheck_compare", limited, envir = where)
+    if (locked) lockBinding("regcheck_compare", where)
+  }
+  invisible()
+}
